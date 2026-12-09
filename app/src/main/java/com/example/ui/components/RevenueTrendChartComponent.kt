@@ -142,7 +142,7 @@ fun MonthlyRevenueTrendChartCard(
                         color = TextMuted
                     )
                     Text(
-                        text = "6-Month Firestore History",
+                        text = "${records.size}-Month Firestore History",
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary
                     )

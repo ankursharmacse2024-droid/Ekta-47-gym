@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,14 +62,17 @@ import com.example.model.CheckInOutcome
 import com.example.model.GymMember
 import com.example.model.GymSettings
 import com.example.model.MembershipStatus
+import com.example.model.MonthlyRevenueRecord
 import com.example.model.NotificationSettings
 import com.example.model.UiState
 import com.example.model.formatWhatsAppReminderMessage
 import com.example.ui.RosterFilter
+import com.example.ui.components.AiRenewalAgentCard
 import com.example.ui.components.CheckInFeedRow
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.KpiMetricCard
+import com.example.ui.components.MonthlyRevenueTrendChartCard
 import com.example.ui.components.RevenueBillingDashboardCard
 import com.example.ui.components.formatCurrencyCents
 import com.example.ui.components.launchWhatsApp
@@ -114,15 +119,23 @@ fun DashboardScreen(
     gymSettings: GymSettings? = null,
     notificationSettings: NotificationSettings? = null,
     selectedGate: String,
+    isAdmin: Boolean = true,
     onSelectGate: (String) -> Unit,
     onOpenFilteredMembers: (RosterFilter) -> Unit,
     onOpenMemberDetail: (GymMember) -> Unit,
     onRenewMember: (GymMember) -> Unit,
     onSyncCurrentMonth: (BillingDashboardMetrics) -> Unit,
+    revenueHistoryState: UiState<List<MonthlyRevenueRecord>> = UiState.Success(emptyList()),
+    onSendReminder: ((member: GymMember, stageKey: String, messageText: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var activeTab by remember { mutableStateOf(DashboardSubTab.MEMBERSHIP) }
+    val visibleTabs = remember(isAdmin) {
+        if (isAdmin) DashboardSubTab.entries else listOf(DashboardSubTab.ATTENDANCE, DashboardSubTab.MEMBERSHIP)
+    }
+    var activeTab by remember(isAdmin) {
+        mutableStateOf(if (isAdmin) DashboardSubTab.MEMBERSHIP else DashboardSubTab.ATTENDANCE)
+    }
 
     val formattedToday = remember {
         SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date())
@@ -168,6 +181,12 @@ fun DashboardScreen(
     val expiredMembers = remember(members) {
         members.filter { it.statusEnum == MembershipStatus.EXPIRED || it.daysRemaining < 0L }
     }
+    val totalActiveMembers = remember(members) {
+        members.count { it.statusEnum != MembershipStatus.EXPIRED && it.daysRemaining >= 0L }
+    }
+    val totalExpiredMembers = remember(expiredMembers) {
+        expiredMembers.size
+    }
     val overdueTotalCents = remember(expiredMembers) {
         expiredMembers.sumOf { it.monthlyFeeCents }
     }
@@ -190,7 +209,7 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    DashboardSubTab.entries.forEach { tab ->
+                    visibleTabs.forEach { tab ->
                         val selected = tab == activeTab
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -246,6 +265,56 @@ fun DashboardScreen(
                     }
                 }
             }
+
+            val syncMillis by com.example.data.FirestoreSyncTracker.lastSyncMillis.collectAsStateWithLifecycle()
+            val shortSyncTime = remember(syncMillis) {
+                com.example.data.FirestoreSyncTracker.getShortFormattedTime()
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = SurfaceSubtle,
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clickable {
+                        Toast.makeText(
+                            context,
+                            com.example.data.FirestoreSyncTracker.getFreshnessStatusText(),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    .testTag("dashboard_sync_freshness_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .background(Color(0xFF22C55E))
+                        )
+                        Text(
+                            text = "Cloud Sync Active",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Text(
+                        text = "Last synced: $shortSyncTime",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+            }
         }
 
         when (activeTab) {
@@ -255,7 +324,78 @@ fun DashboardScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 92.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // SECTION 1: TODAY
+                    // SECTION 0: MEMBERSHIP OVERVIEW
+                    item {
+                        SectionHeading(
+                            title = "MEMBERSHIP OVERVIEW",
+                            trailing = "${members.size} REGISTERED"
+                        )
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            KpiMetricCard(
+                                title = "Total Active Members",
+                                value = "$totalActiveMembers",
+                                subtitle = "Valid & current memberships",
+                                icon = Icons.Rounded.HowToReg,
+                                accentColor = StatusActiveAccent,
+                                onClick = { onOpenFilteredMembers(RosterFilter.ACTIVE) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dash_total_active_members")
+                            )
+                            KpiMetricCard(
+                                title = "Total Expired Members",
+                                value = "$totalExpiredMembers",
+                                subtitle = "Membership expired",
+                                icon = Icons.Rounded.Block,
+                                accentColor = StatusExpiredAccent,
+                                onClick = { onOpenFilteredMembers(RosterFilter.EXPIRED) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dash_total_expired_members")
+                            )
+                        }
+                    }
+
+                    // SECTION 1: 12-MONTH REVENUE GROWTH TRENDS
+                    item {
+                        SectionHeading(
+                            title = "12-MONTH REVENUE GROWTH TRENDS",
+                            trailing = "FIRESTORE TELEMETRY"
+                        )
+                    }
+                    item {
+                        when (revenueHistoryState) {
+                            is UiState.Loading -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 20.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = TurquoisePrimary)
+                                }
+                            }
+                            is UiState.Error -> {
+                                ErrorBanner(message = revenueHistoryState.message)
+                            }
+                            is UiState.Success -> {
+                                MonthlyRevenueTrendChartCard(
+                                    records = revenueHistoryState.data,
+                                    onSyncCurrentMonth = {
+                                        val m = (billingState as? UiState.Success)?.data
+                                        if (m != null) onSyncCurrentMonth(m)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // SECTION 2: TODAY
                     item {
                         SectionHeading(title = "TODAY", trailing = formattedToday)
                     }
@@ -352,7 +492,22 @@ fun DashboardScreen(
                         }
                     }
 
-                    // SECTION 3: MEMBERSHIP EXPIRY
+                    // SECTION 3: AI MEMBERSHIP RENEWAL AGENT
+                    item {
+                        SectionHeading(title = "AI MEMBERSHIP RENEWAL AGENT", trailing = "AUTOMATION ACTIVE")
+                    }
+                    item {
+                        AiRenewalAgentCard(
+                            members = members,
+                            gymSettings = gymSettings,
+                            notificationSettings = notificationSettings,
+                            onSendReminder = { member, stageKey, messageText ->
+                                onSendReminder?.invoke(member, stageKey, messageText)
+                            }
+                        )
+                    }
+
+                    // SECTION 4: MEMBERSHIP EXPIRY
                     item {
                         SectionHeading(title = "MEMBERSHIP EXPIRY", trailing = "RENEWAL PIPELINE")
                     }
@@ -526,6 +681,32 @@ fun DashboardScreen(
                         }
                     }
                     item {
+                        when (revenueHistoryState) {
+                            is UiState.Loading -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 20.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(color = TurquoisePrimary)
+                                }
+                            }
+                            is UiState.Error -> {
+                                ErrorBanner(message = revenueHistoryState.message)
+                            }
+                            is UiState.Success -> {
+                                MonthlyRevenueTrendChartCard(
+                                    records = revenueHistoryState.data,
+                                    onSyncCurrentMonth = {
+                                        val m = (billingState as? UiState.Success)?.data
+                                        if (m != null) onSyncCurrentMonth(m)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    item {
                         val metrics = (billingState as? UiState.Success)?.data
                         if (metrics != null) {
                             Surface(
@@ -559,7 +740,9 @@ fun DashboardScreen(
                     item {
                         SectionHeading(title = "PENDING DUES & RENEWALS")
                     }
-                    val dueMembers = members.filter { it.statusEnum != MembershipStatus.ACTIVE }
+                    val dueMembers = members.filter {
+                        it.statusEnum != MembershipStatus.ACTIVE || it.dueAmountCents > 0L || !it.accessEnabled
+                    }
                     if (dueMembers.isEmpty()) {
                         item {
                             EmptyStatePanel(

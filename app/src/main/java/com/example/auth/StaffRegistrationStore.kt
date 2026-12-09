@@ -32,7 +32,7 @@ object StaffRegistrationStore {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val name = prefs.getString(KEY_PENDING_NAME, null) ?: return null
         val roleStr = prefs.getString(KEY_PENDING_ROLE, StaffAccessRole.ADMIN.name)
-        val role = runCatching { StaffAccessRole.valueOf(roleStr!!) }.getOrDefault(StaffAccessRole.ADMIN)
+        val role = roleStr?.let { runCatching { StaffAccessRole.valueOf(it) }.getOrNull() } ?: StaffAccessRole.ADMIN
         val facility = prefs.getString(KEY_PENDING_FACILITY, "EKTA 47 GYM & FITNESS CENTRE") ?: "EKTA 47 GYM & FITNESS CENTRE"
         val phone = prefs.getString(KEY_PENDING_PHONE, "") ?: ""
 
@@ -61,6 +61,6 @@ object StaffRegistrationStore {
     fun getSelectedLoginRole(context: Context): StaffAccessRole {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val roleStr = prefs.getString(KEY_SELECTED_LOGIN_ROLE, StaffAccessRole.ADMIN.name)
-        return runCatching { StaffAccessRole.valueOf(roleStr!!) }.getOrDefault(StaffAccessRole.ADMIN)
+        return roleStr?.let { runCatching { StaffAccessRole.valueOf(it) }.getOrNull() } ?: StaffAccessRole.ADMIN
     }
 }

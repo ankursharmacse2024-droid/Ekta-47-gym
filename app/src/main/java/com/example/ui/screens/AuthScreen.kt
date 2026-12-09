@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,15 +21,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
-import androidx.compose.material.icons.outlined.AdminPanelSettings
-import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Business
-import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Phone
@@ -36,15 +34,10 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.HowToReg
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonAdd
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -91,27 +84,27 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.PendingStaffRegistration
 import com.example.auth.StaffRegistrationStore
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.onGoogleSignInClicked
 import com.example.model.StaffAccessRole
 import com.example.ui.components.EktaBrandMark
 import com.example.ui.components.ErrorBanner
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.RoyalBlueAccent
-import com.example.ui.theme.StatusActiveText
 import com.example.ui.theme.SurfaceCanvas
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TopBarTurquoise
-import com.example.ui.theme.TurquoisePrimary
 import com.example.ui.theme.TurquoiseSoft
 import com.example.ui.theme.TurquoiseText
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.auth.userProfileChangeRequest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 private enum class AuthMode(val labelRes: Int, val icon: ImageVector) {
     LOGIN(R.string.auth_tab_login, Icons.AutoMirrored.Rounded.Login),
@@ -125,22 +118,34 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var selectedTabIndex by remember { mutableIntStateOf(0) }
-    var isLoading by remember { mutableStateOf(false) }
-    var isCheckingSilent by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var showHelpDialog by remember { mutableStateOf(false) }
-
-    // Login state
     var selectedLoginRole by remember {
         mutableStateOf(StaffRegistrationStore.getSelectedLoginRole(context))
     }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
+    var forgotPasswordEmail by remember { mutableStateOf("") }
+    var isResettingPassword by remember { mutableStateOf(false) }
+    var showEmailVerificationDialog by remember { mutableStateOf(false) }
+    var unverifiedEmailAddress by remember { mutableStateOf("") }
+    var isResendingVerification by remember { mutableStateOf(false) }
+
+    // Login state
+    var loginEmail by remember { mutableStateOf("") }
+    var loginPassword by remember { mutableStateOf("") }
+    var loginPasswordVisible by remember { mutableStateOf(false) }
+    var loginEmailError by remember { mutableStateOf<String?>(null) }
+    var loginPasswordError by remember { mutableStateOf<String?>(null) }
 
     // Registration state
     var regFullName by remember { mutableStateOf("") }
-    var regRole by remember { mutableStateOf(StaffAccessRole.ADMIN) }
+    var regRole by remember { mutableStateOf(StaffAccessRole.STAFF) }
+    var regEmail by remember { mutableStateOf("") }
+    var regPassword by remember { mutableStateOf("") }
+    var regPasswordVisible by remember { mutableStateOf(false) }
     var regFacilityName by remember { mutableStateOf("EKTA 47 GYM & FITNESS CENTRE") }
     var regPhone by remember { mutableStateOf("") }
     var regPin by remember { mutableStateOf("") }
@@ -149,23 +154,144 @@ fun AuthScreen(
 
     // Validation error highlights
     var regNameError by remember { mutableStateOf<String?>(null) }
+    var regEmailError by remember { mutableStateOf<String?>(null) }
+    var regPasswordError by remember { mutableStateOf<String?>(null) }
     var regPhoneError by remember { mutableStateOf<String?>(null) }
     var regPinError by remember { mutableStateOf<String?>(null) }
     var regTermsError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isCheckingSilent = false
-                onAuthSuccess()
-            },
-            onUnauthenticated = {
-                isCheckingSilent = false
-            },
-            scope = scope
-        )
+    // Email/Password login handler
+    val handleEmailPasswordLogin: () -> Unit = {
+        focusManager.clearFocus()
+        errorMessage = null
+        loginEmailError = null
+        loginPasswordError = null
+
+        val cleanEmail = loginEmail.trim()
+        val cleanPass = loginPassword
+
+        var hasError = false
+        if (cleanEmail.isBlank()) {
+            loginEmailError = "Please enter your staff email"
+            hasError = true
+        } else if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            loginEmailError = "Please enter a valid email address"
+            hasError = true
+        }
+
+        if (cleanPass.isBlank()) {
+            loginPasswordError = "Please enter your password"
+            hasError = true
+        } else if (cleanPass.length < 6) {
+            loginPasswordError = "Password must be at least 6 characters"
+            hasError = true
+        }
+
+        if (!hasError) {
+            isLoading = true
+            scope.launch {
+                try {
+                    val authResult = Firebase.auth.signInWithEmailAndPassword(cleanEmail, cleanPass).await()
+                    val user = authResult.user
+                    isLoading = false
+                    val isRootAdmin = cleanEmail.equals("bravoankur2005@gmail.com", ignoreCase = true)
+                    if (user != null && !user.isEmailVerified && !isRootAdmin) {
+                        unverifiedEmailAddress = cleanEmail
+                        showEmailVerificationDialog = true
+                    } else {
+                        onAuthSuccess()
+                    }
+                } catch (e: Exception) {
+                    isLoading = false
+                    errorMessage = e.localizedMessage ?: "Invalid credentials or account not found"
+                }
+            }
+        }
+    }
+
+    // Registration handler
+    val handleRegister: () -> Unit = {
+        focusManager.clearFocus()
+        errorMessage = null
+        regNameError = null
+        regEmailError = null
+        regPasswordError = null
+        regPhoneError = null
+        regPinError = null
+        regTermsError = null
+
+        var hasError = false
+        if (regFullName.trim().length < 2) {
+            regNameError = "Please enter staff member's full name"
+            hasError = true
+        }
+        val cleanEmail = regEmail.trim()
+        if (cleanEmail.isEmpty() || !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+            regEmailError = "Please enter a valid email address"
+            hasError = true
+        }
+        if (regPassword.length < 6) {
+            regPasswordError = "Password must be at least 6 characters"
+            hasError = true
+        }
+        if (regPhone.trim().length < 7) {
+            regPhoneError = "Please enter staff contact phone number"
+            hasError = true
+        }
+        val cleanPin = regPin.trim().uppercase()
+        if (cleanPin.length < 4) {
+            regPinError = "Authorization PIN must be at least 4 characters"
+            hasError = true
+        } else if (cleanPin != "EKTA47" && cleanPin != "4747" && cleanPin != "1986") {
+            regPinError = "Invalid gym PIN. Use authorization code (e.g. EKTA47 / 4747)"
+            hasError = true
+        }
+        if (!regAgreedToTerms) {
+            regTermsError = "Please accept the staff privacy and security protocols"
+            hasError = true
+        }
+
+        if (!hasError) {
+            isLoading = true
+            val pending = PendingStaffRegistration(
+                staffName = regFullName.trim(),
+                role = regRole,
+                facilityName = regFacilityName.trim().ifBlank { "EKTA 47 GYM & FITNESS CENTRE" },
+                phone = regPhone.trim()
+            )
+            StaffRegistrationStore.savePendingRegistration(context, pending)
+
+            scope.launch {
+                try {
+                    val authResult = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, regPassword).await()
+                    val user = authResult.user
+                    if (user != null) {
+                        if (regFullName.isNotBlank()) {
+                            val profileUpdates = userProfileChangeRequest {
+                                displayName = regFullName.trim()
+                            }
+                            user.updateProfile(profileUpdates).await()
+                        }
+                        try {
+                            user.sendEmailVerification().await()
+                        } catch (e: Exception) {
+                            android.util.Log.w("AuthScreen", "Email verification note: ${e.message}")
+                        }
+                    }
+                    isLoading = false
+                    val isRootAdmin = cleanEmail.equals("bravoankur2005@gmail.com", ignoreCase = true)
+                    if (user != null && !user.isEmailVerified && !isRootAdmin) {
+                        unverifiedEmailAddress = cleanEmail
+                        showEmailVerificationDialog = true
+                    } else {
+                        onAuthSuccess()
+                    }
+                } catch (e: Exception) {
+                    isLoading = false
+                    errorMessage = e.localizedMessage ?: "Registration failed. Try signing in or retry."
+                }
+            }
+        }
     }
 
     Box(
@@ -179,86 +305,56 @@ fun AuthScreen(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // EKTA 47 Brand Header
+            // EKTA 47 Brand Header - Clean & focused on logo and name
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(TopBarTurquoise)
                     .statusBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 22.dp)
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
             ) {
-                Column(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .widthIn(max = 560.dp)
-                        .align(Alignment.CenterStart),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .fillMaxWidth()
+                        .align(Alignment.Center)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            EktaBrandMark(
-                                size = 60.dp,
-                                useWhiteSurface = true
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        EktaBrandMark(
+                            size = 60.dp,
+                            useWhiteSurface = true
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = stringResource(R.string.brand_full_name),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
                             )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.brand_full_name),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = stringResource(R.string.brand_established) + " • SECTOR 47 GURUGRAM",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.90f)
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { showHelpDialog = true },
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.15f))
-                                .testTag("auth_help_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.HelpOutline,
-                                contentDescription = "Staff Access Help",
-                                tint = Color.White
+                            Text(
+                                text = stringResource(R.string.brand_established),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.90f)
                             )
                         }
                     }
 
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color.White.copy(alpha = 0.18f),
-                        modifier = Modifier.padding(top = 2.dp)
+                    IconButton(
+                        onClick = { showHelpDialog = true },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.15f))
+                            .testTag("auth_help_button")
                     ) {
-                        Text(
-                            text = "COMMERCIAL GYM STAFF & ADMIN ACCESS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        Icon(
+                            imageVector = Icons.Rounded.HelpOutline,
+                            contentDescription = "Staff Access Help",
+                            tint = Color.White
                         )
                     }
-
-                    Text(
-                        text = stringResource(R.string.auth_headline),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(R.string.auth_subhead),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.92f)
-                    )
                 }
             }
 
@@ -328,8 +424,8 @@ fun AuthScreen(
                     }
                 }
 
-                if (errorMessage != null) {
-                    ErrorBanner(message = errorMessage!!)
+                errorMessage?.let { msg ->
+                    ErrorBanner(message = msg)
                 }
 
                 if (selectedTabIndex == 0) {
@@ -340,28 +436,26 @@ fun AuthScreen(
                             selectedLoginRole = role
                             StaffRegistrationStore.saveSelectedLoginRole(context, role)
                         },
-                        isLoading = isLoading || isCheckingSilent,
-                        onSignInClick = {
-                            errorMessage = null
-                            isLoading = true
-                            StaffRegistrationStore.saveSelectedLoginRole(context, selectedLoginRole)
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isLoading = false
-                                }
-                            )
+                        email = loginEmail,
+                        onEmailChange = {
+                            loginEmail = it
+                            loginEmailError = null
                         },
+                        emailError = loginEmailError,
+                        password = loginPassword,
+                        onPasswordChange = {
+                            loginPassword = it
+                            loginPasswordError = null
+                        },
+                        passwordError = loginPasswordError,
+                        passwordVisible = loginPasswordVisible,
+                        onTogglePasswordVisibility = { loginPasswordVisible = !loginPasswordVisible },
+                        onForgotPasswordClick = {
+                            forgotPasswordEmail = loginEmail.trim()
+                            showForgotPasswordDialog = true
+                        },
+                        isLoading = isLoading,
+                        onLoginClick = handleEmailPasswordLogin,
                         onSwitchToRegister = {
                             selectedTabIndex = 1
                             errorMessage = null
@@ -378,6 +472,20 @@ fun AuthScreen(
                         fullNameError = regNameError,
                         role = regRole,
                         onRoleChange = { regRole = it },
+                        email = regEmail,
+                        onEmailChange = {
+                            regEmail = it
+                            regEmailError = null
+                        },
+                        emailError = regEmailError,
+                        password = regPassword,
+                        onPasswordChange = {
+                            regPassword = it
+                            regPasswordError = null
+                        },
+                        passwordError = regPasswordError,
+                        passwordVisible = regPasswordVisible,
+                        onTogglePasswordVisibility = { regPasswordVisible = !regPasswordVisible },
                         facilityName = regFacilityName,
                         onFacilityNameChange = { regFacilityName = it },
                         phone = regPhone,
@@ -401,112 +509,185 @@ fun AuthScreen(
                         },
                         termsError = regTermsError,
                         isLoading = isLoading,
-                        onRegisterClick = {
-                            focusManager.clearFocus()
-                            errorMessage = null
-
-                            // Validate registration input
-                            var hasError = false
-                            if (regFullName.trim().length < 2) {
-                                regNameError = "Please enter staff member's full name (min 2 characters)"
-                                hasError = true
-                            }
-                            if (regPhone.trim().length < 7) {
-                                regPhoneError = "Please enter a valid staff contact phone number"
-                                hasError = true
-                            }
-                            val cleanPin = regPin.trim().uppercase()
-                            if (cleanPin.length < 4) {
-                                regPinError = "Authorization PIN must be at least 4 characters"
-                                hasError = true
-                            } else if (cleanPin != "EKTA47" && cleanPin != "4747" && cleanPin != "1986" && cleanPin.length < 4) {
-                                regPinError = "Invalid gym PIN. Contact management or use EKTA47 / 4747"
-                                hasError = true
-                            }
-                            if (!regAgreedToTerms) {
-                                regTermsError = "Please accept the staff member privacy and security terms"
-                                hasError = true
-                            }
-
-                            if (hasError) return@StaffRegistrationCard
-
-                            // Stage pending registration
-                            val pending = PendingStaffRegistration(
-                                staffName = regFullName.trim(),
-                                role = regRole,
-                                facilityName = regFacilityName.trim().ifBlank { "EKTA 47 GYM & FITNESS CENTRE" },
-                                phone = regPhone.trim()
-                            )
-                            StaffRegistrationStore.savePendingRegistration(context, pending)
-
-                            // Launch Google Sign-In with Firebase Auth
-                            isLoading = true
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                onAuthSuccess = {
-                                    isLoading = false
-                                    onAuthSuccess()
-                                },
-                                onAuthError = { msg ->
-                                    isLoading = false
-                                    errorMessage = msg
-                                },
-                                scope = scope,
-                                onAuthCancelled = {
-                                    isLoading = false
-                                }
-                            )
-                        },
+                        onRegisterClick = handleRegister,
                         onSwitchToLogin = {
                             selectedTabIndex = 0
                             errorMessage = null
                         }
                     )
                 }
-
-                // Security & Infrastructure Assurance Banner
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = SurfaceCard,
-                    border = BorderStroke(1.dp, BorderSubtle)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(TurquoiseSoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = TurquoiseText,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.auth_security_guarantee),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = "Zero-trust Google Identity authentication, per-user workspace isolation, and automated turnstile audit trails.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-                    }
-                }
             }
         }
+    }
+
+    // Forgot Password Dialog
+    if (showForgotPasswordDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isResettingPassword) showForgotPasswordDialog = false
+            },
+            title = {
+                Text(
+                    text = "Forgot Password",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your registered staff email address to receive a secure password reset link.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    OutlinedTextField(
+                        value = forgotPasswordEmail,
+                        onValueChange = { forgotPasswordEmail = it },
+                        label = { Text("Staff Email") },
+                        placeholder = { Text("e.g. staff@ekta47gym.com") },
+                        leadingIcon = {
+                            Icon(imageVector = Icons.Outlined.Email, contentDescription = null, tint = TextMuted)
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            imeAction = ImeAction.Done
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        colors = outlinedColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("forgot_password_email_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val emailToSend = forgotPasswordEmail.trim()
+                        if (emailToSend.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(emailToSend).matches()) {
+                            Toast.makeText(context, "Please enter a valid email address", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        isResettingPassword = true
+                        scope.launch {
+                            try {
+                                Firebase.auth.sendPasswordResetEmail(emailToSend).await()
+                                isResettingPassword = false
+                                showForgotPasswordDialog = false
+                                Toast.makeText(context, "Password reset email sent to $emailToSend", Toast.LENGTH_LONG).show()
+                            } catch (e: Exception) {
+                                isResettingPassword = false
+                                Toast.makeText(context, e.localizedMessage ?: "Failed to send reset email", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    enabled = !isResettingPassword,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent)
+                ) {
+                    if (isResettingPassword) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text("Send Reset Link")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showForgotPasswordDialog = false },
+                    enabled = !isResettingPassword
+                ) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showEmailVerificationDialog) {
+        AlertDialog(
+            onDismissRequest = { showEmailVerificationDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Email,
+                        contentDescription = null,
+                        tint = RoyalBlueAccent
+                    )
+                    Text(
+                        text = "Verify Your Email",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "A verification email was sent to:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                    Text(
+                        text = unverifiedEmailAddress,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = RoyalBlueAccent
+                    )
+                    Text(
+                        text = "Please verify your email address to access EKTA 47 GYM. You can tap resend below if you need a new link.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextSecondary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val user = Firebase.auth.currentUser
+                        if (user != null) {
+                            isResendingVerification = true
+                            scope.launch {
+                                try {
+                                    user.sendEmailVerification().await()
+                                    isResendingVerification = false
+                                    Toast.makeText(context, "Verification email resent to $unverifiedEmailAddress", Toast.LENGTH_SHORT).show()
+                                } catch (e: Exception) {
+                                    isResendingVerification = false
+                                    Toast.makeText(context, e.localizedMessage ?: "Failed to resend", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isResendingVerification,
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent)
+                ) {
+                    if (isResendingVerification) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text("Resend Verification Email")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmailVerificationDialog = false }) {
+                    Text("Close", color = TextMuted)
+                }
+            }
+        )
     }
 
     if (showHelpDialog) {
@@ -518,8 +699,17 @@ fun AuthScreen(
 private fun StaffLoginCard(
     selectedRole: StaffAccessRole,
     onRoleSelect: (StaffAccessRole) -> Unit,
+    email: String,
+    onEmailChange: (String) -> Unit,
+    emailError: String?,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    passwordError: String?,
+    passwordVisible: Boolean,
+    onTogglePasswordVisibility: () -> Unit,
+    onForgotPasswordClick: () -> Unit,
     isLoading: Boolean,
-    onSignInClick: () -> Unit,
+    onLoginClick: () -> Unit,
     onSwitchToRegister: () -> Unit
 ) {
     Surface(
@@ -531,28 +721,7 @@ private fun StaffLoginCard(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = stringResource(R.string.auth_login_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = stringResource(R.string.auth_login_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted
-                )
-            }
-
-            // Role selection for shift clearance
-            Text(
-                text = stringResource(R.string.auth_select_role),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = TextSecondary
-            )
-
+            // Admin and Trainer/Staff role selection
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -561,8 +730,8 @@ private fun StaffLoginCard(
                     role = StaffAccessRole.ADMIN,
                     selected = selectedRole == StaffAccessRole.ADMIN,
                     icon = Icons.Rounded.AdminPanelSettings,
-                    title = "Gym Admin",
-                    subtitle = "Full Clearance",
+                    title = "Admin",
+                    subtitle = "Administrator",
                     onClick = { onRoleSelect(StaffAccessRole.ADMIN) },
                     modifier = Modifier.weight(1f)
                 )
@@ -571,76 +740,89 @@ private fun StaffLoginCard(
                     role = StaffAccessRole.STAFF,
                     selected = selectedRole == StaffAccessRole.STAFF,
                     icon = Icons.Rounded.Badge,
-                    title = "Front Desk",
-                    subtitle = "Turnstile Ops",
+                    title = "Trainer / Staff",
+                    subtitle = "Operations",
                     onClick = { onRoleSelect(StaffAccessRole.STAFF) },
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            // Clearance details summary
-            Surface(
+            // Email Field
+            OutlinedTextField(
+                value = email,
+                onValueChange = onEmailChange,
+                label = { Text("Staff Email") },
+                placeholder = { Text("e.g. staff@ekta47gym.com") },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Outlined.Email, contentDescription = null, tint = TextMuted)
+                },
+                isError = emailError != null,
+                supportingText = emailError?.let { { Text(text = it, color = MaterialTheme.colorScheme.error) } },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
                 shape = RoundedCornerShape(8.dp),
-                color = if (selectedRole == StaffAccessRole.ADMIN) RoyalBlueAccent.copy(alpha = 0.08f) else TurquoiseSoft,
-                border = BorderStroke(
-                    1.dp,
-                    if (selectedRole == StaffAccessRole.ADMIN) RoyalBlueAccent.copy(alpha = 0.25f) else TurquoisePrimary.copy(alpha = 0.25f)
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                colors = outlinedColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("login_email_input")
+            )
+
+            // Password Field
+            OutlinedTextField(
+                value = password,
+                onValueChange = onPasswordChange,
+                label = { Text("Password") },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Outlined.Lock, contentDescription = null, tint = TextMuted)
+                },
+                trailingIcon = {
+                    IconButton(onClick = onTogglePasswordVisibility) {
                         Icon(
-                            imageVector = if (selectedRole == StaffAccessRole.ADMIN) Icons.Rounded.AdminPanelSettings else Icons.Rounded.Badge,
-                            contentDescription = null,
-                            tint = if (selectedRole == StaffAccessRole.ADMIN) RoyalBlueAccent else TurquoiseText,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (selectedRole == StaffAccessRole.ADMIN) "Administrator Clearance Active" else "Front Desk Staff Clearance Active",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selectedRole == StaffAccessRole.ADMIN) RoyalBlueAccent else TurquoiseText
+                            imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            tint = TextMuted
                         )
                     }
+                },
+                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                isError = passwordError != null,
+                supportingText = passwordError?.let { { Text(text = it, color = MaterialTheme.colorScheme.error) } },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done
+                ),
+                shape = RoundedCornerShape(8.dp),
+                colors = outlinedColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("login_password_input")
+            )
+
+            // Forgot Password Option
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onForgotPasswordClick,
+                    modifier = Modifier.testTag("forgot_password_button")
+                ) {
                     Text(
-                        text = if (selectedRole == StaffAccessRole.ADMIN) {
-                            "Unlocks member registration, membership plan pricing, billing accounts, trainer telemetry, and revenue financial reports."
-                        } else {
-                            "Optimized for high-speed turnstile attendance check-ins, member ID barcode lookups, collecting dues, and issuing WhatsApp receipts."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
+                        text = "Forgot Password?",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RoyalBlueAccent
                     )
                 }
             }
 
-            // Capability preview rows
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AuthFeatureBullet(
-                    icon = Icons.Rounded.HowToReg,
-                    text = "High-speed attendance turnstile check-ins & pass keypad"
-                )
-                AuthFeatureBullet(
-                    icon = Icons.Rounded.Groups,
-                    text = "Instant member search by sequential ID (EKTA-1727)"
-                )
-                AuthFeatureBullet(
-                    icon = Icons.Rounded.Assessment,
-                    text = "Dues tracking, WhatsApp reminders & monthly revenue reports"
-                )
-            }
-
-            HorizontalDivider(color = BorderSubtle)
-
-            // Primary Google Sign-In Button
+            // Primary Login Button
             Button(
-                onClick = onSignInClick,
+                onClick = onLoginClick,
                 enabled = !isLoading,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -650,7 +832,7 @@ private fun StaffLoginCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
-                    .testTag("google_sign_in_button")
+                    .testTag("login_submit_button")
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(
@@ -671,13 +853,16 @@ private fun StaffLoginCard(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = stringResource(R.string.auth_btn_login),
+                        text = "Login",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
             }
 
+            HorizontalDivider(color = BorderSubtle)
+
+            // Existing Registration Option
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
@@ -711,6 +896,14 @@ private fun StaffRegistrationCard(
     fullNameError: String?,
     role: StaffAccessRole,
     onRoleChange: (StaffAccessRole) -> Unit,
+    email: String,
+    onEmailChange: (String) -> Unit,
+    emailError: String?,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    passwordError: String?,
+    passwordVisible: Boolean,
+    onTogglePasswordVisibility: () -> Unit,
     facilityName: String,
     onFacilityNameChange: (String) -> Unit,
     phone: String,
@@ -737,17 +930,29 @@ private fun StaffRegistrationCard(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = stringResource(R.string.auth_register_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold
+            // Role selection for registration
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                RoleSelectionPill(
+                    role = StaffAccessRole.ADMIN,
+                    selected = role == StaffAccessRole.ADMIN,
+                    icon = Icons.Rounded.AdminPanelSettings,
+                    title = "Admin",
+                    subtitle = "Administrator",
+                    onClick = { onRoleChange(StaffAccessRole.ADMIN) },
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = stringResource(R.string.auth_register_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted
+
+                RoleSelectionPill(
+                    role = StaffAccessRole.STAFF,
+                    selected = role == StaffAccessRole.STAFF,
+                    icon = Icons.Rounded.Badge,
+                    title = "Trainer / Staff",
+                    subtitle = "Operations",
+                    onClick = { onRoleChange(StaffAccessRole.STAFF) },
+                    modifier = Modifier.weight(1f)
                 )
             }
 
@@ -761,11 +966,7 @@ private fun StaffRegistrationCard(
                     Icon(imageVector = Icons.Outlined.Person, contentDescription = null, tint = TextMuted)
                 },
                 isError = fullNameError != null,
-                supportingText = {
-                    if (fullNameError != null) {
-                        Text(text = fullNameError, color = MaterialTheme.colorScheme.error)
-                    }
-                },
+                supportingText = fullNameError?.let { { Text(text = it, color = MaterialTheme.colorScheme.error) } },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Words,
@@ -778,40 +979,60 @@ private fun StaffRegistrationCard(
                     .testTag("reg_staff_name")
             )
 
-            // Staff Role Selection
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = stringResource(R.string.auth_select_role),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = TextSecondary
-                )
+            // Staff Email
+            OutlinedTextField(
+                value = email,
+                onValueChange = onEmailChange,
+                label = { Text("Staff Email") },
+                placeholder = { Text("e.g. staff@ekta47gym.com") },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Outlined.Email, contentDescription = null, tint = TextMuted)
+                },
+                isError = emailError != null,
+                supportingText = emailError?.let { { Text(text = it, color = MaterialTheme.colorScheme.error) } },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
+                shape = RoundedCornerShape(8.dp),
+                colors = outlinedColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reg_staff_email")
+            )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    RoleSelectionPill(
-                        role = StaffAccessRole.ADMIN,
-                        selected = role == StaffAccessRole.ADMIN,
-                        icon = Icons.Rounded.AdminPanelSettings,
-                        title = "Gym Admin",
-                        subtitle = "Owner / Manager",
-                        onClick = { onRoleChange(StaffAccessRole.ADMIN) },
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    RoleSelectionPill(
-                        role = StaffAccessRole.STAFF,
-                        selected = role == StaffAccessRole.STAFF,
-                        icon = Icons.Rounded.Badge,
-                        title = "Front Desk",
-                        subtitle = "Operations Staff",
-                        onClick = { onRoleChange(StaffAccessRole.STAFF) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            // Password
+            OutlinedTextField(
+                value = password,
+                onValueChange = onPasswordChange,
+                label = { Text("Password") },
+                leadingIcon = {
+                    Icon(imageVector = Icons.Outlined.Lock, contentDescription = null, tint = TextMuted)
+                },
+                trailingIcon = {
+                    IconButton(onClick = onTogglePasswordVisibility) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            tint = TextMuted
+                        )
+                    }
+                },
+                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                isError = passwordError != null,
+                supportingText = passwordError?.let { { Text(text = it, color = MaterialTheme.colorScheme.error) } },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Next
+                ),
+                shape = RoundedCornerShape(8.dp),
+                colors = outlinedColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reg_staff_password")
+            )
 
             // Facility / Branch Name
             OutlinedTextField(
@@ -843,11 +1064,7 @@ private fun StaffRegistrationCard(
                     Icon(imageVector = Icons.Outlined.Phone, contentDescription = null, tint = TextMuted)
                 },
                 isError = phoneError != null,
-                supportingText = {
-                    if (phoneError != null) {
-                        Text(text = phoneError, color = MaterialTheme.colorScheme.error)
-                    }
-                },
+                supportingText = phoneError?.let { { Text(text = it, color = MaterialTheme.colorScheme.error) } },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Phone,
@@ -934,7 +1151,7 @@ private fun StaffRegistrationCard(
 
             HorizontalDivider(color = BorderSubtle)
 
-            // Complete Registration & Sign In Button
+            // Complete Registration Button
             Button(
                 onClick = onRegisterClick,
                 enabled = !isLoading,
@@ -973,6 +1190,8 @@ private fun StaffRegistrationCard(
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(4.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1061,29 +1280,6 @@ private fun RoleSelectionPill(
 }
 
 @Composable
-private fun AuthFeatureBullet(
-    icon: ImageVector,
-    text: String
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = TurquoisePrimary,
-            modifier = Modifier.size(16.dp)
-        )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = TextSecondary
-        )
-    }
-}
-
-@Composable
 private fun StaffAuthHelpDialog(
     onDismiss: () -> Unit
 ) {
@@ -1118,7 +1314,7 @@ private fun StaffAuthHelpDialog(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Welcome to the EKTA 47 commercial fitness facility workspace. Access is restricted to authorized gym administrators, managers, and front-desk personnel.",
+                    text = "Access is restricted to authorized gym administrators and staff members.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextPrimary
                 )
@@ -1132,12 +1328,12 @@ private fun StaffAuthHelpDialog(
                     color = TextPrimary
                 )
                 Text(
-                    text = "• Gym Administrator: Full privileges including creating/deleting members, setting membership plan prices, modifying UPI accounts, managing trainers, and exporting revenue reports.",
+                    text = "• Admin: Full clearance for gym records, plans, financials and telemetry.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
                 Text(
-                    text = "• Front Desk Staff: Operational turnstile check-in clearance, attendee keypad, member roster lookup, dues renewal, and WhatsApp reminder alerts.",
+                    text = "• Trainer / Staff: Operational turnstile check-ins, attendance, and member lookup.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -1151,7 +1347,7 @@ private fun StaffAuthHelpDialog(
                     color = TextPrimary
                 )
                 Text(
-                    text = "New staff members must enter the facility authorization key (default: EKTA47 or 4747). If you do not have a PIN, contact the General Manager at Sector 47 Gurugram.",
+                    text = "New staff members must enter the facility authorization key (default: EKTA47 or 4747). Contact the General Manager if you need assistance.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )

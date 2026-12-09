@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.example.media.parseCoilImageModel
 import com.example.media.validateAndPrepareMemberPhoto
 import com.example.model.FacilityProfile
 import com.example.model.GymMember
@@ -852,10 +853,7 @@ fun PaymentSettingsCard(
             ) {
                 if (paymentSettings.upiQrCodeUrl.isNotBlank()) {
                     SubcomposeAsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(paymentSettings.upiQrCodeUrl)
-                            .crossfade(true)
-                            .build(),
+                        model = parseCoilImageModel(context, paymentSettings.upiQrCodeUrl),
                         contentDescription = "Official UPI QR Code",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

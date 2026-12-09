@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.auth.StaffRegistrationStore
 import com.example.data.ApexRepository
 import com.example.data.CloudSyncState
+import com.example.data.FirestoreSyncTracker
+import com.example.data.SyncConnectionInfo
 import com.example.data.NetworkMonitor
 import com.example.model.BillingDashboardMetrics
 import com.example.model.CheckInLog
@@ -66,13 +68,15 @@ class ApexViewModel(
     private val repository: ApexRepository,
     private val currentUserId: String,
     managerDisplayName: String?,
-    appContext: Context? = null
+    private val appContext: Context? = null
 ) : ViewModel() {
 
     val networkMonitor: NetworkMonitor? = appContext?.let { NetworkMonitor(it) }
 
     val cloudSyncState: StateFlow<CloudSyncState> = networkMonitor?.syncState
         ?: MutableStateFlow(CloudSyncState.SYNCED).asStateFlow()
+
+    val syncConnectionInfo: StateFlow<SyncConnectionInfo> = FirestoreSyncTracker.connectionInfo
 
     val isOnline: StateFlow<Boolean> = networkMonitor?.isOnline
         ?: MutableStateFlow(true).asStateFlow()
@@ -280,6 +284,19 @@ class ApexViewModel(
                 initialValue = UiState.Loading
             )
 
+    val staffAccountsState: StateFlow<UiState<List<com.example.model.StaffAccount>>> =
+        repository.observeStaffAccounts(currentUserId)
+            .map<List<com.example.model.StaffAccount>, UiState<List<com.example.model.StaffAccount>>> { UiState.Success(it) }
+            .catch { error ->
+                Log.w(TAG, "Error observing staff accounts", error)
+                emit(UiState.Success(emptyList()))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -471,7 +488,15 @@ class ApexViewModel(
         lockerNumber: String?,
         trainerName: String?,
         autoRenew: Boolean,
-        photoBytes: ByteArray? = null
+        photoBytes: ByteArray? = null,
+        address: String? = null,
+        gender: String? = null,
+        startDateFormatted: String? = null,
+        expiryDateFormatted: String? = null,
+        amountPaidCents: Long? = null,
+        pendingDueCents: Long? = null,
+        paymentDateFormatted: String? = null,
+        registrationFeeCents: Long = 20000L
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -491,7 +516,15 @@ class ApexViewModel(
                 lockerNumber = lockerNumber,
                 trainerName = trainerName,
                 autoRenew = autoRenew,
-                photoBytes = photoBytes
+                photoBytes = photoBytes,
+                address = address,
+                gender = gender,
+                startDateFormatted = startDateFormatted,
+                expiryDateFormatted = expiryDateFormatted,
+                amountPaidCents = amountPaidCents,
+                pendingDueCents = pendingDueCents,
+                paymentDateFormatted = paymentDateFormatted,
+                registrationFeeCents = registrationFeeCents
             ).onSuccess {
                 _events.tryEmit("Added $fullName (#${memberCode.removePrefix("#")})")
             }.onFailure { err ->
@@ -500,6 +533,67 @@ class ApexViewModel(
             _isBusy.value = false
         }
     }
+
+    fun markReminderSent(member: GymMember, stageKey: String) {
+        viewModelScope.launch {
+            repository.markReminderSent(member, stageKey)
+        }
+    }
+
+    fun addExistingMember(
+        memberCode: String,
+        fullName: String,
+        phone: String,
+        email: String?,
+        address: String?,
+        gender: String?,
+        originalJoiningDateStr: String,
+        selectedPlan: MembershipPlan?,
+        fallbackTier: MembershipTier,
+        previousStartDateStr: String,
+        customExpiryDateStr: String,
+        membershipStatus: MembershipStatus,
+        membershipFeeCents: Long,
+        totalPaidCents: Long,
+        pendingDueCents: Long,
+        lastPaymentDateStr: String?,
+        paymentHistoryNotes: String?,
+        lockerNumber: String? = null,
+        trainerName: String? = null,
+        photoBytes: ByteArray? = null
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.addExistingMember(
+                memberCode = memberCode.removePrefix("#"),
+                fullName = fullName,
+                phone = phone,
+                email = email,
+                address = address,
+                gender = gender,
+                originalJoiningDateStr = originalJoiningDateStr,
+                selectedPlan = selectedPlan,
+                fallbackTier = fallbackTier,
+                previousStartDateStr = previousStartDateStr,
+                customExpiryDateStr = customExpiryDateStr,
+                membershipStatus = membershipStatus,
+                membershipFeeCents = membershipFeeCents,
+                totalPaidCents = totalPaidCents,
+                pendingDueCents = pendingDueCents,
+                lastPaymentDateStr = lastPaymentDateStr,
+                paymentHistoryNotes = paymentHistoryNotes,
+                lockerNumber = lockerNumber,
+                trainerName = trainerName,
+                photoBytes = photoBytes
+            ).onSuccess {
+                _events.tryEmit("Added existing member $fullName (#${memberCode.removePrefix("#")})")
+            }.onFailure { err ->
+                _events.tryEmit(err.message ?: "Failed to register existing member")
+            }
+            _isBusy.value = false
+        }
+    }
+
 
     fun updateMemberPhoto(member: GymMember, imageBytes: ByteArray?) {
         viewModelScope.launch {
@@ -626,6 +720,19 @@ class ApexViewModel(
                     _events.tryEmit("Added staff member $fullName")
                 }
                 .onFailure { err -> _events.tryEmit(err.message ?: "Failed to add staff") }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteTrainer(trainer: TrainerProfile) {
+        if (!requireAdminAccess("remove staff or trainers")) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteTrainer(trainer.id)
+                .onSuccess {
+                    _events.tryEmit("Removed ${trainer.fullName}")
+                }
+                .onFailure { err -> _events.tryEmit(err.message ?: "Failed to remove staff") }
             _isBusy.value = false
         }
     }
@@ -820,7 +927,7 @@ class ApexViewModel(
     }
 
     fun getFormattedLastSync(): String {
-        return networkMonitor?.getFormattedLastSyncTime() ?: "Cloud Synced (IST)"
+        return FirestoreSyncTracker.getFreshnessStatusText()
     }
 
     fun resetGymBusinessData(onComplete: (String) -> Unit) {
@@ -836,6 +943,39 @@ class ApexViewModel(
                 .onFailure { err ->
                     networkMonitor?.markSyncFailed()
                     _events.tryEmit(err.message ?: "Failed to reset gym business records")
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun preAuthorizeStaff(email: String, name: String, role: StaffAccessRole) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.preAuthorizeStaffEmail(currentUserId, email, name, role)
+                .onSuccess {
+                    _events.tryEmit("Pre-authorized $email as ${role.label}")
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.message ?: "Failed to pre-authorize staff")
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateStaffStatus(
+        staffAccountId: String,
+        staffUid: String,
+        status: com.example.model.StaffAccountStatus,
+        role: StaffAccessRole? = null
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.setStaffAccountLifecycle(currentUserId, staffAccountId, staffUid, status, role)
+                .onSuccess {
+                    _events.tryEmit("Staff status updated to ${status.label}")
+                }
+                .onFailure { err ->
+                    _events.tryEmit(err.message ?: "Failed to update staff status")
                 }
             _isBusy.value = false
         }
@@ -859,7 +999,7 @@ class ApexViewModel(
                     RosterFilter.ALL -> true
                     RosterFilter.ACTIVE -> member.statusEnum == MembershipStatus.ACTIVE && member.accessEnabled
                     RosterFilter.EXPIRING -> member.statusEnum == MembershipStatus.EXPIRING
-                    RosterFilter.EXPIRED -> member.statusEnum == MembershipStatus.EXPIRED
+                    RosterFilter.EXPIRED -> member.statusEnum == MembershipStatus.EXPIRED || member.daysRemaining < 0L || member.dueAmountCents > 0L
                     RosterFilter.BLOCKED -> !member.accessEnabled
                 }
                 val matchesPlan = planFilter.tier == null || member.tierEnum == planFilter.tier

@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.example.media.parseCoilImageModel
 import com.example.model.MembershipPlan
 import com.example.model.PaymentMethod
 import com.example.model.PaymentSettings
@@ -332,10 +333,7 @@ fun PaymentMethodSelectorSection(
                     ) {
                         if (paymentSettings.upiQrCodeUrl.isNotBlank()) {
                             SubcomposeAsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(paymentSettings.upiQrCodeUrl)
-                                    .crossfade(true)
-                                    .build(),
+                                model = parseCoilImageModel(context, paymentSettings.upiQrCodeUrl),
                                 contentDescription = "Gym UPI QR Code",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier

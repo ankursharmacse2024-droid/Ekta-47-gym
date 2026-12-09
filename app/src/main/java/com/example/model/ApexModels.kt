@@ -39,11 +39,12 @@ enum class MembershipTier(
 enum class MembershipStatus(val label: String) {
     ACTIVE("ACTIVE"),
     EXPIRING("EXPIRING"),
-    EXPIRED("EXPIRED");
+    EXPIRED("EXPIRED"),
+    ON_HOLD("ON HOLD");
 
     companion object {
         fun fromRaw(raw: String?): MembershipStatus =
-            entries.firstOrNull { it.name == raw } ?: ACTIVE
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ACTIVE
     }
 }
 
@@ -71,11 +72,24 @@ enum class PaymentMethod(val label: String) {
 
 enum class StaffAccessRole(val label: String) {
     ADMIN("Administrator"),
+    TRAINER("Trainer"),
     STAFF("Front Desk Staff");
 
     companion object {
         fun fromRaw(raw: String?): StaffAccessRole =
-            entries.firstOrNull { it.name == raw } ?: ADMIN
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: STAFF
+    }
+}
+
+enum class StaffAccountStatus(val label: String) {
+    PENDING("Pending Approval"),
+    APPROVED("Approved"),
+    SUSPENDED("Suspended"),
+    REVOKED("Revoked");
+
+    companion object {
+        fun fromRaw(raw: String?): StaffAccountStatus =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PENDING
     }
 }
 
@@ -84,11 +98,14 @@ enum class StaffAccessRole(val label: String) {
 data class FacilityProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val email: String = "",
     val facilityName: String = "EKTA 47 GYM",
     val managerName: String = "Facility Administrator",
     val seeded: Boolean = false,
     val dailyCheckInTarget: Long = 180L,
     val activeRole: String = StaffAccessRole.ADMIN.name,
+    val status: String = StaffAccountStatus.APPROVED.name,
+    val isApproved: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -97,6 +114,12 @@ data class FacilityProfile(
 
     val roleEnum: StaffAccessRole
         get() = StaffAccessRole.fromRaw(activeRole)
+
+    val statusEnum: StaffAccountStatus
+        get() = StaffAccountStatus.fromRaw(status)
+
+    val isAccessPermitted: Boolean
+        get() = isApproved && statusEnum == StaffAccountStatus.APPROVED
 }
 
 fun normalizeFacilityName(raw: String?): String {
@@ -131,6 +154,7 @@ data class GymSettings(
     val idCardShowLogo: Boolean = true,
     val idCardShowLocker: Boolean = true,
     val idCardShowCoach: Boolean = true,
+    val oneTimeRegistrationFeeCents: Long = 20000L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -182,6 +206,9 @@ data class NotificationSettings(
     val expiringTemplate: String = "Hi {memberName}, your {gymName} membership ({memberId}) expires on {expiryDate}. Renew now for {amount} to continue uninterrupted access.",
     val expiredTemplate: String = "Hi {memberName}, your {gymName} membership ({memberId}) expired on {expiryDate}. Pay {amount} at reception or via UPI to reactivate today.",
     val renewalTemplate: String = "Thank you {memberName}! Your {gymName} membership ({memberId}) has been renewed till {expiryDate}. Amount received: {amount}.",
+    val expiry0Days: Boolean = true,
+    val expiryPost3Days: Boolean = true,
+    val aiPersonalizationEnabled: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -227,6 +254,8 @@ data class MembershipTransaction(
     val paymentMethod: String = PaymentMethod.CASH.name,
     val transactionRef: String = "",
     val transactionType: String = "NEW_MEMBERSHIP",
+    val registrationFeeCents: Long = 0L,
+    val membershipFeeCents: Long = 0L,
     val startDateFormatted: String = "",
     val expiryDateFormatted: String = "",
     val notes: String = "",
@@ -244,6 +273,27 @@ data class GymMember(
     val fullName: String = "",
     val email: String? = null,
     val phone: String = "",
+    val address: String? = null,
+    val gender: String? = null,
+    val joiningDateFormatted: String? = null,
+    val startDateStr: String? = null,
+    val expiryDateStr: String? = null,
+    val lastPaymentDate: String? = null,
+    val amountPaidCents: Long = 0L,
+    val pendingDueCents: Long = 0L,
+    val isExistingMember: Boolean = false,
+    val notes: String? = null,
+    val registrationFeeCents: Long = 0L,
+    val registrationFeePaidCents: Long = 0L,
+    val registrationFeePaymentDate: String? = null,
+    val registrationFeeStatus: String = "EXEMPT",
+    val membershipFeeCents: Long = 0L,
+    val totalAmountPayableCents: Long = 0L,
+    val totalAmountPaidCents: Long = 0L,
+    val remainingBalanceCents: Long = 0L,
+    val lastReminderStage: String? = null,
+    val lastReminderSentAt: String? = null,
+    val whatsappReminderConsent: Boolean = true,
     val tier: String = MembershipTier.FOUNDATION.name,
     val planId: String? = null,
     val planName: String? = null,
@@ -262,8 +312,57 @@ data class GymMember(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val effectiveDaysRemaining: Long
+        get() {
+            if (!expiryDateStr.isNullOrBlank()) {
+                try {
+                    val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+                    val expDate = sdf.parse(expiryDateStr)
+                    if (expDate != null) {
+                        val nowCal = Calendar.getInstance().apply {
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        val expCal = Calendar.getInstance().apply {
+                            time = expDate
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }
+                        return (expCal.timeInMillis - nowCal.timeInMillis) / (1000L * 60L * 60L * 24L)
+                    }
+                } catch (_: Exception) {}
+            }
+            val anchorDate = updatedAt?.toDate() ?: createdAt?.toDate() ?: return daysRemaining
+            val nowCal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val anchorCal = Calendar.getInstance().apply {
+                time = anchorDate
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val diffDays = (nowCal.timeInMillis - anchorCal.timeInMillis) / (1000L * 60L * 60L * 24L)
+            return if (diffDays > 0) daysRemaining - diffDays else daysRemaining
+        }
+
     val tierEnum: MembershipTier get() = MembershipTier.fromRaw(tier)
-    val statusEnum: MembershipStatus get() = MembershipStatus.fromRaw(status)
+    val statusEnum: MembershipStatus get() = when {
+        status == MembershipStatus.ON_HOLD.name -> MembershipStatus.ON_HOLD
+        effectiveDaysRemaining < 0L -> MembershipStatus.EXPIRED
+        status == MembershipStatus.EXPIRED.name -> MembershipStatus.EXPIRED
+        effectiveDaysRemaining <= 7L -> MembershipStatus.EXPIRING
+        status == MembershipStatus.EXPIRING.name -> MembershipStatus.EXPIRING
+        else -> MembershipStatus.ACTIVE
+    }
 
     val displayPlanName: String
         get() = planName?.takeIf { it.isNotBlank() } ?: tierEnum.planTitle
@@ -278,7 +377,21 @@ data class GymMember(
         get() = if (memberCode.startsWith("#")) memberCode else "#$memberCode"
 
     val dueAmountCents: Long
-        get() = if (statusEnum == MembershipStatus.EXPIRED) monthlyFeeCents else 0L
+        get() = when {
+            remainingBalanceCents > 0L -> remainingBalanceCents
+            pendingDueCents > 0L -> pendingDueCents
+            statusEnum == MembershipStatus.EXPIRED || effectiveDaysRemaining < 0L -> monthlyFeeCents
+            else -> 0L
+        }
+
+    val isRegistrationFeeApplicable: Boolean
+        get() = !isExistingMember && registrationFeeCents > 0L
+
+    val registrationFeeRemainingCents: Long
+        get() = (registrationFeeCents - registrationFeePaidCents).coerceAtLeast(0L)
+
+    val upcomingDueCents: Long
+        get() = if (statusEnum == MembershipStatus.EXPIRING || effectiveDaysRemaining in 0L..7L) monthlyFeeCents else 0L
 
     val initials: String
         get() = fullName.trim()
@@ -290,14 +403,26 @@ data class GymMember(
 
     val startDateFormatted: String
         get() {
+            if (!startDateStr.isNullOrBlank()) return startDateStr
+            if (!joiningDateFormatted.isNullOrBlank()) return joiningDateFormatted
             val date = createdAt?.toDate() ?: Date()
             return SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(date)
         }
 
     val expiryDateFormatted: String
         get() {
-            val cal = Calendar.getInstance()
-            cal.add(Calendar.DAY_OF_YEAR, daysRemaining.toInt())
+            if (!expiryDateStr.isNullOrBlank()) return expiryDateStr
+            val anchorDate = updatedAt?.toDate() ?: createdAt?.toDate()
+            val cal = if (anchorDate != null) {
+                Calendar.getInstance().apply {
+                    time = anchorDate
+                    add(Calendar.DAY_OF_YEAR, daysRemaining.toInt())
+                }
+            } else {
+                Calendar.getInstance().apply {
+                    add(Calendar.DAY_OF_YEAR, daysRemaining.toInt())
+                }
+            }
             return SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(cal.time)
         }
 }
@@ -376,11 +501,132 @@ fun formatWhatsAppReminderMessage(
     return template
         .replace("{memberName}", member.fullName)
         .replace("{memberId}", member.displayMemberId)
+        .replace("{planName}", member.displayPlanName)
         .replace("{expiryDate}", member.expiryDateFormatted)
         .replace("{membershipExpiry}", member.expiryDateFormatted)
         .replace("{amount}", formattedAmount)
         .replace("{renewalAmount}", formattedAmount)
+        .replace("{outstandingBalance}", formatMoneyCents(member.dueAmountCents, currency))
         .replace("{gymName}", gymName)
+        .replace("{contactPhone}", gymSettings?.contactPhone?.ifBlank { "+91 98765 43210" } ?: "+91 98765 43210")
+}
+
+enum class ReminderStage(val key: String, val label: String) {
+    EXPIRY_7_DAYS("EXPIRY_7_DAYS", "7 Days Before Expiry"),
+    EXPIRY_3_DAYS("EXPIRY_3_DAYS", "3 Days Before Expiry"),
+    EXPIRY_1_DAY("EXPIRY_1_DAY", "1 Day Before Expiry"),
+    EXPIRY_0_DAYS("EXPIRY_0_DAYS", "On Expiry Date"),
+    EXPIRY_POST_3_DAYS("EXPIRY_POST_3_DAYS", "3 Days After Expiry");
+
+    companion object {
+        fun fromKey(raw: String?): ReminderStage? =
+            entries.firstOrNull { it.key == raw || it.name == raw }
+    }
+}
+
+data class ReminderCandidate(
+    val member: GymMember,
+    val stage: ReminderStage,
+    val messageText: String,
+    val stageEventKey: String,
+    val formattedFee: String
+)
+
+fun generateAiPersonalizedRenewalMessage(
+    member: GymMember,
+    stage: ReminderStage,
+    gymSettings: GymSettings?,
+    notificationSettings: NotificationSettings?
+): String {
+    val currency = gymSettings?.currency ?: "INR"
+    val gymName = gymSettings?.gymName?.ifBlank { "EKTA 47 GYM" } ?: "EKTA 47 GYM"
+    val fee = if (member.dueAmountCents > 0L) member.dueAmountCents else member.monthlyFeeCents
+    val formattedAmount = formatMoneyCents(fee, currency)
+    val contact = gymSettings?.contactPhone?.ifBlank { "+91 98765 43210" } ?: "+91 98765 43210"
+
+    val baseTemplate = when (stage) {
+        ReminderStage.EXPIRY_7_DAYS, ReminderStage.EXPIRY_3_DAYS, ReminderStage.EXPIRY_1_DAY ->
+            notificationSettings?.expiringTemplate?.ifBlank { null }
+                ?: "Hi {memberName}, your {planName} membership at {gymName} ({memberId}) expires on {expiryDate}. Renew now for {amount} to keep your workouts going! Contact: {contactPhone}."
+        ReminderStage.EXPIRY_0_DAYS ->
+            notificationSettings?.expiredTemplate?.ifBlank { null }
+                ?: "Notice: {memberName}, your {gymName} membership ({memberId}) expires TODAY ({expiryDate}). Pay {amount} at reception or via UPI to maintain seamless access. Help: {contactPhone}."
+        ReminderStage.EXPIRY_POST_3_DAYS ->
+            notificationSettings?.expiredTemplate?.ifBlank { null }
+                ?: "Hi {memberName}, we miss you at {gymName}! Your membership ({memberId}) expired on {expiryDate}. Renew for {amount} to reactivate today. Call: {contactPhone}."
+    }
+
+    val baseFormatted = baseTemplate
+        .replace("{memberName}", member.fullName)
+        .replace("{memberId}", member.displayMemberId)
+        .replace("{planName}", member.displayPlanName)
+        .replace("{expiryDate}", member.expiryDateFormatted)
+        .replace("{membershipExpiry}", member.expiryDateFormatted)
+        .replace("{amount}", formattedAmount)
+        .replace("{renewalAmount}", formattedAmount)
+        .replace("{outstandingBalance}", formatMoneyCents(member.dueAmountCents, currency))
+        .replace("{gymName}", gymName)
+        .replace("{contactPhone}", contact)
+
+    if (notificationSettings?.aiPersonalizationEnabled != false) {
+        val firstName = member.fullName.trim().split(" ").firstOrNull() ?: member.fullName
+        val urgency = when (stage) {
+            ReminderStage.EXPIRY_7_DAYS -> "Just 7 days left on your ${member.displayPlanName}!"
+            ReminderStage.EXPIRY_3_DAYS -> "Quick reminder: only 3 days left until your ${member.displayPlanName} renewal."
+            ReminderStage.EXPIRY_1_DAY -> "Urgent: your membership expires tomorrow (${member.expiryDateFormatted})!"
+            ReminderStage.EXPIRY_0_DAYS -> "Notice: your gym membership expires today (${member.expiryDateFormatted})."
+            ReminderStage.EXPIRY_POST_3_DAYS -> "We hope you are well! Your membership expired on ${member.expiryDateFormatted}."
+        }
+        val workoutNote = if (member.totalCheckIns > 5L) "Great commitment clocking ${member.totalCheckIns} gym sessions so far." else "We love seeing you make fitness a habit at $gymName."
+        val actionNote = "Renew for $formattedAmount to keep uninterrupted floor access. Front desk: $contact."
+        return "Hi $firstName 💪\n$urgency $workoutNote\n$actionNote"
+    }
+    return baseFormatted
+}
+
+fun evaluateReminderCandidates(
+    members: List<GymMember>,
+    gymSettings: GymSettings?,
+    notificationSettings: NotificationSettings?
+): List<ReminderCandidate> {
+    if (notificationSettings?.whatsappEnabled == false) return emptyList()
+
+    val candidates = mutableListOf<ReminderCandidate>()
+    for (member in members) {
+        if (!member.whatsappReminderConsent) continue
+        if (member.statusEnum == MembershipStatus.ON_HOLD) continue
+        if (member.phone.filter { it.isDigit() }.length < 5) continue
+
+        val days = member.effectiveDaysRemaining
+        val stage: ReminderStage? = when {
+            days in 4L..7L && (notificationSettings?.expiry7Days != false) -> ReminderStage.EXPIRY_7_DAYS
+            days in 2L..3L && (notificationSettings?.expiry3Days != false) -> ReminderStage.EXPIRY_3_DAYS
+            days == 1L && (notificationSettings?.expiry1Day != false) -> ReminderStage.EXPIRY_1_DAY
+            days == 0L && (notificationSettings?.expiry0Days != false) -> ReminderStage.EXPIRY_0_DAYS
+            days in -3L..-1L && (notificationSettings?.expiryPost3Days != false || notificationSettings?.expiredReminder != false) -> ReminderStage.EXPIRY_POST_3_DAYS
+            else -> null
+        }
+
+        if (stage != null) {
+            val expiryKey = member.expiryDateStr?.trim()?.ifBlank { null } ?: member.expiryDateFormatted
+            val stageEventKey = "${stage.key}_$expiryKey"
+            if (member.lastReminderStage != stageEventKey) {
+                val fee = if (member.dueAmountCents > 0L) member.dueAmountCents else member.monthlyFeeCents
+                val formattedFee = formatMoneyCents(fee, gymSettings?.currency ?: "INR")
+                val message = generateAiPersonalizedRenewalMessage(member, stage, gymSettings, notificationSettings)
+                candidates.add(
+                    ReminderCandidate(
+                        member = member,
+                        stage = stage,
+                        messageText = message,
+                        stageEventKey = stageEventKey,
+                        formattedFee = formattedFee
+                    )
+                )
+            }
+        }
+    }
+    return candidates
 }
 
 @Keep
@@ -470,6 +716,27 @@ data class GymContactDetails(
     val address: String = "",
     val openingHours: String = ""
 )
+
+@Keep
+@IgnoreExtraProperties
+data class StaffAccount(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val staffName: String = "",
+    val email: String = "",
+    val phone: String = "",
+    val role: String = StaffAccessRole.STAFF.name,
+    val status: String = StaffAccountStatus.PENDING.name,
+    val isApproved: Boolean = false,
+    @ServerTimestamp val requestedAt: Timestamp? = null,
+    @ServerTimestamp val approvedAt: Timestamp? = null
+) {
+    val roleEnum: StaffAccessRole
+        get() = StaffAccessRole.fromRaw(role)
+
+    val statusEnum: StaffAccountStatus
+        get() = StaffAccountStatus.fromRaw(status)
+}
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>

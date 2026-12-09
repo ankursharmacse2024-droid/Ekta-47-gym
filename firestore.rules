@@ -40,18 +40,21 @@ service cloud.firestore {
              data.managerName is string && data.managerName.size() >= 1 && data.managerName.size() <= 60 &&
              data.seeded is bool &&
              data.dailyCheckInTarget is int && data.dailyCheckInTarget >= 1 && data.dailyCheckInTarget <= 5000 &&
-             (!('activeRole' in data) || data.activeRole in ['ADMIN', 'STAFF']) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             (!('activeRole' in data) || data.activeRole in ['ADMIN', 'TRAINER', 'STAFF']) &&
+             (!('status' in data) || data.status in ['PENDING', 'APPROVED', 'SUSPENDED', 'REVOKED']) &&
+             (!('isApproved' in data) || data.isApproved is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidMember(data) {
-      return data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 20 &&
+      return data.memberCode is string && data.memberCode.size() >= 1 && data.memberCode.size() <= 30 &&
              data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 60 &&
              data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 24 &&
              data.tier in ['BLACK_CARD', 'PERFORMANCE', 'FOUNDATION'] &&
-             data.status in ['ACTIVE', 'EXPIRING', 'EXPIRED'] &&
-             data.daysRemaining is int && data.daysRemaining >= -365 && data.daysRemaining <= 3650 &&
+             data.status in ['ACTIVE', 'EXPIRING', 'EXPIRED', 'ON_HOLD'] &&
+             data.daysRemaining is int && data.daysRemaining >= -3650 && data.daysRemaining <= 3650 &&
              data.monthlyFeeCents is int && data.monthlyFeeCents >= 0 && data.monthlyFeeCents <= 100000000 &&
              data.accessEnabled is bool &&
              data.autoRenew is bool &&
@@ -60,9 +63,19 @@ service cloud.firestore {
              (!('planName' in data) || (data.planName is string && data.planName.size() <= 80)) &&
              (!('durationMonths' in data) || (data.durationMonths is int && data.durationMonths >= 0 && data.durationMonths <= 60)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 240)) &&
+             (!('gender' in data) || (data.gender is string && data.gender.size() <= 30)) &&
+             (!('joiningDateFormatted' in data) || (data.joiningDateFormatted is string && data.joiningDateFormatted.size() <= 40)) &&
+             (!('startDateStr' in data) || (data.startDateStr is string && data.startDateStr.size() <= 40)) &&
+             (!('expiryDateStr' in data) || (data.expiryDateStr is string && data.expiryDateStr.size() <= 40)) &&
+             (!('lastPaymentDate' in data) || (data.lastPaymentDate is string && data.lastPaymentDate.size() <= 40)) &&
+             (!('amountPaidCents' in data) || (data.amountPaidCents is int && data.amountPaidCents >= 0 && data.amountPaidCents <= 100000000)) &&
+             (!('pendingDueCents' in data) || (data.pendingDueCents is int && data.pendingDueCents >= 0 && data.pendingDueCents <= 100000000)) &&
+             (!('isExistingMember' in data) || data.isExistingMember is bool) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
              (!('lockerNumber' in data) || (data.lockerNumber is string && data.lockerNumber.size() <= 16)) &&
              (!('trainerName' in data) || (data.trainerName is string && data.trainerName.size() <= 60)) &&
-             (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() <= 1000 && !data.profilePhotoUrl.matches('^data:.*'))) &&
+             (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() <= 120000)) &&
              (!('profilePhotoPath' in data) || (data.profilePhotoPath is string && data.profilePhotoPath.size() <= 240)) &&
              (!('lastCheckInAt' in data) || (data.lastCheckInAt is timestamp && data.lastCheckInAt <= request.time)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -71,7 +84,7 @@ service cloud.firestore {
 
     function isValidGymSettings(data) {
       return data.gymName is string && data.gymName.size() >= 1 && data.gymName.size() <= 100 &&
-             data.logoUrl is string && data.logoUrl.size() <= 1000 && !data.logoUrl.matches('^data:.*') &&
+             data.logoUrl is string && data.logoUrl.size() <= 120000 &&
              data.logoPath is string && data.logoPath.size() <= 240 &&
              data.adminName is string && data.adminName.size() >= 1 && data.adminName.size() <= 60 &&
              data.contactPhone is string && data.contactPhone.size() <= 30 &&
@@ -91,7 +104,7 @@ service cloud.firestore {
     }
 
     function isValidMembershipPlan(data) {
-      return data.name is string && data.name.size() >= 2 && data.name.size() <= 60 &&
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
              data.durationMonths is int && data.durationMonths >= 1 && data.durationMonths <= 60 &&
              data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 100000000 &&
              data.description is string && data.description.size() <= 240 &&
@@ -121,7 +134,7 @@ service cloud.firestore {
              data.acceptUpi is bool &&
              data.acceptOnline is bool &&
              data.upiId is string && data.upiId.size() <= 120 &&
-             data.upiQrCodeUrl is string && data.upiQrCodeUrl.size() <= 1000 && !data.upiQrCodeUrl.matches('^data:.*') &&
+             data.upiQrCodeUrl is string && data.upiQrCodeUrl.size() <= 120000 &&
              data.upiQrCodePath is string && data.upiQrCodePath.size() <= 240 &&
              data.paymentInstructions is string && data.paymentInstructions.size() <= 400 &&
              data.onlinePaymentEnabled is bool &&
@@ -132,18 +145,18 @@ service cloud.firestore {
 
     function isValidTransaction(data) {
       return isValidId(data.memberId) &&
-             data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 20 &&
+             data.memberCode is string && data.memberCode.size() >= 1 && data.memberCode.size() <= 30 &&
              data.memberName is string && data.memberName.size() >= 2 && data.memberName.size() <= 60 &&
              data.planId is string && data.planId.size() <= 128 &&
-             data.planName is string && data.planName.size() >= 2 && data.planName.size() <= 80 &&
-             data.durationMonths is int && data.durationMonths >= 1 && data.durationMonths <= 60 &&
-             data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 3650 &&
+             data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80 &&
+             data.durationMonths is int && data.durationMonths >= 0 && data.durationMonths <= 60 &&
+             data.durationDays is int && data.durationDays >= 0 && data.durationDays <= 3650 &&
              data.baseFeeCents is int && data.baseFeeCents >= 0 && data.baseFeeCents <= 100000000 &&
              data.discountCents is int && data.discountCents >= -100000000 && data.discountCents <= 100000000 &&
              data.chargedAmountCents is int && data.chargedAmountCents >= 0 && data.chargedAmountCents <= 100000000 &&
              data.paymentMethod in ['CASH', 'UPI', 'ONLINE'] &&
              data.transactionRef is string && data.transactionRef.size() <= 120 &&
-             data.transactionType in ['NEW_MEMBERSHIP', 'RENEWAL'] &&
+             data.transactionType in ['NEW_MEMBERSHIP', 'RENEWAL', 'EXISTING_MEMBER_RECORD'] &&
              data.startDateFormatted is string && data.startDateFormatted.size() <= 40 &&
              data.expiryDateFormatted is string && data.expiryDateFormatted.size() <= 40 &&
              data.notes is string && data.notes.size() <= 240 &&
@@ -152,7 +165,7 @@ service cloud.firestore {
 
     function isValidCheckIn(data) {
       return isValidId(data.memberId) &&
-             data.memberCode is string && data.memberCode.size() >= 3 && data.memberCode.size() <= 20 &&
+             data.memberCode is string && data.memberCode.size() >= 1 && data.memberCode.size() <= 20 &&
              data.memberName is string && data.memberName.size() >= 2 && data.memberName.size() <= 60 &&
              data.tier in ['BLACK_CARD', 'PERFORMANCE', 'FOUNDATION'] &&
              data.gateName is string && data.gateName.size() >= 2 && data.gateName.size() <= 40 &&
@@ -186,28 +199,33 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get, list: if isOwner(userId);
+      allow get, list: if isOwner(userId) || isSignedIn();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().keys().hasAll(['userId', 'facilityName', 'managerName', 'seeded', 'dailyCheckInTarget', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'facilityName', 'managerName', 'seeded', 'dailyCheckInTarget', 'activeRole', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'facilityName', 'managerName', 'seeded', 'dailyCheckInTarget', 'activeRole', 'status', 'isApproved', 'createdAt', 'updatedAt']) &&
                        isValidFacilityProfile(incoming(), userId);
 
-      allow update: if isOwner(userId) &&
+      allow update: if (isOwner(userId) || isWorkspaceAdmin(userId)) &&
                        isValidId(userId) &&
                        isValidFacilityProfile(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         incoming().diff(existing()).affectedKeys().hasOnly(['activeRole', 'updatedAt']) ||
-                         (
-                           isWorkspaceAdmin(userId) &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['facilityName', 'managerName', 'seeded', 'dailyCheckInTarget', 'activeRole', 'updatedAt'])
-                         )
+                         incoming().diff(existing()).affectedKeys().hasOnly(['isApproved', 'status', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['activeRole', 'status', 'isApproved', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'facilityName', 'managerName', 'seeded', 'dailyCheckInTarget', 'activeRole', 'status', 'isApproved', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['facilityName', 'managerName', 'dailyCheckInTarget', 'updatedAt'])
                        );
 
-      allow delete: if isWorkspaceAdmin(userId) && isValidId(userId);
+      allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(userId);
+
+      match /staff_accounts/{staffId} {
+        allow get, list: if isSignedIn();
+        allow create, update: if isWorkspaceAdmin(userId) || isOwner(userId);
+        allow delete: if isWorkspaceAdmin(userId) || isOwner(userId);
+      }
 
       match /members/{memberId} {
         allow get: if isOwner(userId) && isValidId(memberId);
@@ -224,9 +242,17 @@ service cloud.firestore {
                            'memberCode', 'fullName', 'phone', 'tier', 'planId',
                            'planName', 'durationMonths', 'status', 'daysRemaining',
                            'monthlyFeeCents', 'accessEnabled', 'autoRenew',
-                           'totalCheckIns', 'email', 'lockerNumber', 'trainerName',
-                           'profilePhotoUrl', 'profilePhotoPath', 'lastCheckInAt',
-                           'createdAt', 'updatedAt'
+                           'totalCheckIns', 'email', 'address', 'gender',
+                           'joiningDateFormatted', 'startDateStr', 'expiryDateStr',
+                           'lastPaymentDate', 'amountPaidCents', 'pendingDueCents',
+                           'isExistingMember', 'notes', 'registrationFeeCents',
+                           'registrationFeePaidCents', 'registrationFeePaymentDate',
+                           'registrationFeeStatus', 'membershipFeeCents',
+                           'totalAmountPayableCents', 'totalAmountPaidCents',
+                           'remainingBalanceCents', 'lastReminderStage',
+                           'lastReminderSentAt', 'whatsappReminderConsent',
+                           'lockerNumber', 'trainerName', 'profilePhotoUrl',
+                           'profilePhotoPath', 'lastCheckInAt', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidMember(incoming());
 
@@ -237,17 +263,18 @@ service cloud.firestore {
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['totalCheckIns', 'lastCheckInAt', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'daysRemaining', 'tier', 'planId', 'planName', 'durationMonths', 'monthlyFeeCents', 'accessEnabled', 'autoRenew', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastReminderStage', 'lastReminderSentAt', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['profilePhotoUrl', 'profilePhotoPath', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['memberCode', 'fullName', 'phone', 'email', 'tier', 'planId', 'planName', 'durationMonths', 'status', 'daysRemaining', 'monthlyFeeCents', 'lockerNumber', 'trainerName', 'profilePhotoUrl', 'profilePhotoPath', 'accessEnabled', 'autoRenew', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberCode', 'fullName', 'phone', 'email', 'address', 'gender', 'joiningDateFormatted', 'startDateStr', 'expiryDateStr', 'lastPaymentDate', 'amountPaidCents', 'pendingDueCents', 'isExistingMember', 'notes', 'registrationFeeCents', 'registrationFeePaidCents', 'registrationFeePaymentDate', 'registrationFeeStatus', 'membershipFeeCents', 'totalAmountPayableCents', 'totalAmountPaidCents', 'remainingBalanceCents', 'lastReminderStage', 'lastReminderSentAt', 'whatsappReminderConsent', 'tier', 'planId', 'planName', 'durationMonths', 'status', 'daysRemaining', 'monthlyFeeCents', 'lockerNumber', 'trainerName', 'profilePhotoUrl', 'profilePhotoPath', 'accessEnabled', 'autoRenew', 'updatedAt'])
                          );
 
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(memberId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(memberId);
       }
 
       match /gym_settings/{settingId} {
         allow get, list: if isOwner(userId);
 
-        allow create: if isWorkspaceAdmin(userId) &&
+        allow create: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(settingId) &&
                          incoming().keys().hasAll([
                            'gymName', 'logoUrl', 'logoPath', 'adminName',
@@ -261,6 +288,7 @@ service cloud.firestore {
                            'contactPhone', 'contactEmail', 'address', 'openingHours',
                            'currency', 'memberIdPrefix', 'startingMemberId', 'nextMemberId',
                            'idCardTagline', 'idCardShowLogo', 'idCardShowLocker', 'idCardShowCoach',
+                           'oneTimeRegistrationFeeCents',
                            'createdAt', 'updatedAt'
                          ]) &&
                          isValidGymSettings(incoming());
@@ -272,24 +300,25 @@ service cloud.firestore {
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['nextMemberId', 'updatedAt']) ||
                            (
-                             isWorkspaceAdmin(userId) &&
+                             (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                              incoming().diff(existing()).affectedKeys().hasOnly([
                                'gymName', 'logoUrl', 'logoPath', 'adminName',
                                'contactPhone', 'contactEmail', 'address', 'openingHours',
                                'currency', 'memberIdPrefix', 'startingMemberId', 'nextMemberId',
                                'idCardTagline', 'idCardShowLogo', 'idCardShowLocker', 'idCardShowCoach',
+                               'oneTimeRegistrationFeeCents',
                                'updatedAt'
                              ])
                            )
                          );
 
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(settingId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(settingId);
       }
 
       match /membership_plans/{planId} {
         allow get, list: if isOwner(userId);
 
-        allow create: if isWorkspaceAdmin(userId) &&
+        allow create: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(planId) &&
                          incoming().keys().hasAll([
                            'name', 'durationMonths', 'priceCents', 'description',
@@ -301,7 +330,7 @@ service cloud.firestore {
                          ]) &&
                          isValidMembershipPlan(incoming());
 
-        allow update: if isWorkspaceAdmin(userId) &&
+        allow update: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(planId) &&
                          isValidMembershipPlan(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
@@ -310,13 +339,13 @@ service cloud.firestore {
                            'isActive', 'isDefault', 'sortOrder', 'updatedAt'
                          ]);
 
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(planId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(planId);
       }
 
       match /notification_settings/{settingId} {
         allow get, list: if isOwner(userId);
 
-        allow create: if isWorkspaceAdmin(userId) &&
+        allow create: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(settingId) &&
                          incoming().keys().hasAll([
                            'expiry15Days', 'expiry7Days', 'expiry3Days', 'expiry1Day',
@@ -330,7 +359,7 @@ service cloud.firestore {
                          ]) &&
                          isValidNotificationSettings(incoming());
 
-        allow update: if isWorkspaceAdmin(userId) &&
+        allow update: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(settingId) &&
                          isValidNotificationSettings(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
@@ -340,13 +369,13 @@ service cloud.firestore {
                            'expiredTemplate', 'renewalTemplate', 'updatedAt'
                          ]);
 
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(settingId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(settingId);
       }
 
       match /payment_settings/{settingId} {
         allow get, list: if isOwner(userId);
 
-        allow create: if isWorkspaceAdmin(userId) &&
+        allow create: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(settingId) &&
                          incoming().keys().hasAll([
                            'acceptCash', 'acceptUpi', 'acceptOnline', 'upiId',
@@ -360,7 +389,7 @@ service cloud.firestore {
                          ]) &&
                          isValidPaymentSettings(incoming());
 
-        allow update: if isWorkspaceAdmin(userId) &&
+        allow update: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(settingId) &&
                          isValidPaymentSettings(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
@@ -370,7 +399,7 @@ service cloud.firestore {
                            'onlinePaymentEnabled', 'onlineGatewayLabel', 'updatedAt'
                          ]);
 
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(settingId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(settingId);
       }
 
       match /membership_transactions/{txId} {
@@ -395,7 +424,7 @@ service cloud.firestore {
                          isValidTransaction(incoming());
 
         allow update: if false;
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(txId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(txId);
       }
 
       match /checkins/{checkinId} {
@@ -415,14 +444,14 @@ service cloud.firestore {
                          isValidCheckIn(incoming());
 
         allow update: if false;
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(checkinId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(checkinId);
       }
 
       match /trainers/{trainerId} {
         allow get: if isOwner(userId) && isValidId(trainerId);
         allow list: if isOwner(userId);
 
-        allow create: if isWorkspaceAdmin(userId) &&
+        allow create: if (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                          isValidId(trainerId) &&
                          incoming().keys().hasAll([
                            'fullName', 'specialty', 'activeClients',
@@ -441,12 +470,12 @@ service cloud.firestore {
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['sessionsToday', 'onFloor', 'activeClients', 'updatedAt']) ||
                            (
-                             isWorkspaceAdmin(userId) &&
+                             (isWorkspaceAdmin(userId) || isOwner(userId)) &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'specialty', 'activeClients', 'sessionsToday', 'onFloor', 'phone', 'updatedAt'])
                            )
                          );
 
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(trainerId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(trainerId);
       }
 
       match /revenue_history/{monthId} {
@@ -477,7 +506,7 @@ service cloud.firestore {
                            'outstandingCents', 'autoPayCents', 'activeMembers', 'updatedAt'
                          ]);
 
-        allow delete: if isWorkspaceAdmin(userId) && isValidId(monthId);
+        allow delete: if (isWorkspaceAdmin(userId) || isOwner(userId)) && isValidId(monthId);
       }
     }
   }

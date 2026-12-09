@@ -25,9 +25,16 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,13 +43,18 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.model.StaffAccount
+import com.example.model.StaffAccountStatus
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -143,9 +155,14 @@ fun GymSectionScreen(
     onToggleTrainerFloor: (TrainerProfile, Boolean) -> Unit,
     onLogTrainerSession: (TrainerProfile) -> Unit,
     onAddTrainer: () -> Unit,
+    onDeleteTrainer: ((TrainerProfile) -> Unit)? = null,
+    onResetGymData: (() -> Unit)? = null,
     onOpenKeypad: () -> Unit,
     onSyncRevenueSnapshot: () -> Unit,
     onSignOut: () -> Unit,
+    staffAccounts: List<StaffAccount> = emptyList(),
+    onPreAuthorizeStaff: ((email: String, name: String, role: StaffAccessRole) -> Unit)? = null,
+    onUpdateStaffStatus: ((staffAccountId: String, staffUid: String, status: StaffAccountStatus, role: StaffAccessRole?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -156,6 +173,8 @@ fun GymSectionScreen(
     var editingPlan by remember { mutableStateOf<MembershipPlan?>(null) }
     var showCreatePlanDialog by remember { mutableStateOf(false) }
     var confirmRoleSwitch by remember { mutableStateOf<StaffAccessRole?>(null) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
+    var showPreAuthorizeStaffDialog by remember { mutableStateOf(false) }
 
     val mergedGymSettings = remember(gymSettings, gymContactDetails, facilityProfile, adminDisplayName) {
         gymSettings.copy(
@@ -442,16 +461,31 @@ fun GymSectionScreen(
                     trainers = trainers,
                     isAdmin = isAdmin,
                     onAddTrainer = onAddTrainer,
+                    onDeleteTrainer = onDeleteTrainer,
                     onCall = { phone -> launchDialer(context, phone) },
                     onLogTrainerSession = onLogTrainerSession,
                     onToggleTrainerFloor = onToggleTrainerFloor
                 )
             }
 
+            if (isAdmin && (selectedFilter == GymSettingsFilter.ALL || selectedFilter == GymSettingsFilter.STAFF_ACCESS)) {
+                item {
+                    StaffAccessManagementCard(
+                        staffAccounts = staffAccounts,
+                        onPreAuthorizeClick = { showPreAuthorizeStaffDialog = true },
+                        onUpdateStatus = { staffAccountId, staffUid, status, role ->
+                            onUpdateStaffStatus?.invoke(staffAccountId, staffUid, status, role)
+                        }
+                    )
+                }
+            }
+
             item {
                 GymToolsAndAccountCard(
+                    isAdmin = isAdmin,
                     onOpenKeypad = onOpenKeypad,
                     onSyncRevenueSnapshot = onSyncRevenueSnapshot,
+                    onResetGymDataClick = if (isAdmin && onResetGymData != null) { { showResetConfirmDialog = true } } else null,
                     onSignOut = onSignOut
                 )
             }
@@ -514,6 +548,51 @@ fun GymSectionScreen(
                 TextButton(onClick = { confirmRoleSwitch = null }, modifier = Modifier.height(44.dp)) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    if (showResetConfirmDialog && onResetGymData != null) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            shape = RoundedCornerShape(12.dp),
+            containerColor = SurfaceCard,
+            title = {
+                Text("Fresh Start: Reset All Gym Business Data?", color = StatusExpiredText)
+            },
+            text = {
+                Text(
+                    "This action will permanently delete all demo/existing member records, attendance check-ins, coaches/trainers, transactions, and revenue history from Firestore cloud storage.\n\nA local JSON safety backup will be created on the device. The Member ID sequence will be reset to the configured starting ID.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onResetGymData()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusExpiredAccent),
+                    modifier = Modifier.height(44.dp).testTag("confirm_fresh_reset_button")
+                ) {
+                    Text("Confirm Fresh Reset", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirmDialog = false }, modifier = Modifier.height(44.dp)) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showPreAuthorizeStaffDialog && onPreAuthorizeStaff != null) {
+        PreAuthorizeStaffDialog(
+            onDismiss = { showPreAuthorizeStaffDialog = false },
+            onConfirm = { email, name, role ->
+                showPreAuthorizeStaffDialog = false
+                onPreAuthorizeStaff(email, name, role)
             }
         )
     }
@@ -600,6 +679,7 @@ private fun StaffAndCoachesCard(
     trainers: List<TrainerProfile>,
     isAdmin: Boolean,
     onAddTrainer: () -> Unit,
+    onDeleteTrainer: ((TrainerProfile) -> Unit)? = null,
     onCall: (String) -> Unit,
     onLogTrainerSession: (TrainerProfile) -> Unit,
     onToggleTrainerFloor: (TrainerProfile, Boolean) -> Unit
@@ -743,6 +823,19 @@ private fun StaffAndCoachesCard(
                                     uncheckedTrackColor = InputBorder
                                 )
                             )
+                            if (isAdmin && onDeleteTrainer != null) {
+                                IconButton(
+                                    onClick = { onDeleteTrainer(trainer) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Remove Coach",
+                                        tint = StatusExpiredText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -753,8 +846,10 @@ private fun StaffAndCoachesCard(
 
 @Composable
 private fun GymToolsAndAccountCard(
+    isAdmin: Boolean,
     onOpenKeypad: () -> Unit,
     onSyncRevenueSnapshot: () -> Unit,
+    onResetGymDataClick: (() -> Unit)? = null,
     onSignOut: () -> Unit
 ) {
     Surface(
@@ -797,6 +892,21 @@ private fun GymToolsAndAccountCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Sync Monthly Revenue Snapshot", color = TextPrimary)
             }
+            if (isAdmin && onResetGymDataClick != null) {
+                OutlinedButton(
+                    onClick = onResetGymDataClick,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, StatusExpiredAccent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .testTag("gym_fresh_start_button")
+                ) {
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = StatusExpiredText, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Fresh Start (Reset Gym Business Data)", color = StatusExpiredText, fontWeight = FontWeight.SemiBold)
+                }
+            }
             OutlinedButton(
                 onClick = onSignOut,
                 shape = RoundedCornerShape(8.dp),
@@ -815,6 +925,443 @@ private fun GymToolsAndAccountCard(
 }
 
 @Composable
+private fun StaffAccessManagementCard(
+    staffAccounts: List<StaffAccount>,
+    onPreAuthorizeClick: () -> Unit,
+    onUpdateStatus: (staffAccountId: String, staffUid: String, status: StaffAccountStatus, role: StaffAccessRole?) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SurfaceCard,
+        border = BorderStroke(1.dp, BorderSubtle),
+        modifier = Modifier.fillMaxWidth().testTag("gym_staff_access_management_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Security,
+                        contentDescription = null,
+                        tint = RoyalBlueAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "STAFF ACCESS MANAGEMENT (${staffAccounts.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Approve, suspend, or assign roles to team members",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = RoyalBlueSoft,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onPreAuthorizeClick)
+                        .testTag("pre_authorize_staff_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.PersonAdd,
+                            contentDescription = null,
+                            tint = RoyalBlueAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Pre-Authorize",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RoyalBlueAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            if (staffAccounts.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceSubtle,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "No Staff Accounts Recorded",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "When staff register on the login screen, their requests will appear here for your approval. You can also tap Pre-Authorize to authorize a staff email in advance.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    staffAccounts.forEach { account ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SurfaceSubtle,
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.fillMaxWidth().testTag("staff_account_card_${account.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = account.staffName.ifBlank { "Staff Member" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextPrimary
+                                        )
+                                        Text(
+                                            text = account.email,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        // Role pill
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = TopBarTurquoise.copy(alpha = 0.15f)
+                                        ) {
+                                            Text(
+                                                text = account.roleEnum.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TopBarTurquoise,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        val statusBg: Color
+                                        val statusFg: Color
+                                        when (account.statusEnum) {
+                                            StaffAccountStatus.APPROVED -> {
+                                                statusBg = StatusActiveBg
+                                                statusFg = StatusActiveText
+                                            }
+                                            StaffAccountStatus.PENDING -> {
+                                                statusBg = StatusExpiringBg
+                                                statusFg = StatusExpiringText
+                                            }
+                                            StaffAccountStatus.SUSPENDED -> {
+                                                statusBg = SurfaceCard
+                                                statusFg = TextMuted
+                                            }
+                                            StaffAccountStatus.REVOKED -> {
+                                                statusBg = StatusExpiredAccent.copy(alpha = 0.15f)
+                                                statusFg = StatusExpiredText
+                                            }
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = statusBg
+                                        ) {
+                                            Text(
+                                                text = account.statusEnum.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = statusFg,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+
+                                // Action Buttons
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    when (account.statusEnum) {
+                                        StaffAccountStatus.PENDING -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.REVOKED, null)
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Close, contentDescription = null, tint = StatusExpiredText, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Reject", style = MaterialTheme.typography.labelSmall, color = StatusExpiredText)
+                                            }
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Button(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.APPROVED, StaffAccessRole.TRAINER)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = TurquoisePrimary),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Approve as Trainer", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Button(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.APPROVED, StaffAccessRole.STAFF)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Approve as Staff", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        StaffAccountStatus.APPROVED -> {
+                                            if (account.roleEnum != StaffAccessRole.TRAINER) {
+                                                TextButton(
+                                                    onClick = {
+                                                        onUpdateStatus(account.id, account.uid, StaffAccountStatus.APPROVED, StaffAccessRole.TRAINER)
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(32.dp)
+                                                ) {
+                                                    Text("Set Trainer", style = MaterialTheme.typography.labelSmall, color = RoyalBlueAccent)
+                                                }
+                                            }
+                                            if (account.roleEnum != StaffAccessRole.STAFF) {
+                                                TextButton(
+                                                    onClick = {
+                                                        onUpdateStatus(account.id, account.uid, StaffAccountStatus.APPROVED, StaffAccessRole.STAFF)
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(32.dp)
+                                                ) {
+                                                    Text("Set Staff", style = MaterialTheme.typography.labelSmall, color = RoyalBlueAccent)
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.SUSPENDED, null)
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Block, contentDescription = null, tint = TextMuted, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Suspend", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                            }
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.REVOKED, null)
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Revoke", style = MaterialTheme.typography.labelSmall, color = StatusExpiredText)
+                                            }
+                                        }
+                                        StaffAccountStatus.SUSPENDED -> {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.REVOKED, null)
+                                                },
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Revoke", style = MaterialTheme.typography.labelSmall, color = StatusExpiredText)
+                                            }
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Button(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.APPROVED, null)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Reactivate Access", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        StaffAccountStatus.REVOKED -> {
+                                            Button(
+                                                onClick = {
+                                                    onUpdateStatus(account.id, account.uid, StaffAccountStatus.APPROVED, null)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Text("Re-Approve Access", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreAuthorizeStaffDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (email: String, name: String, role: StaffAccessRole) -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf(StaffAccessRole.STAFF) }
+    var emailError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.PersonAdd, contentDescription = null, tint = RoyalBlueAccent)
+                Text(
+                    text = "Pre-Authorize Staff Member",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enter the email address of the trainer or staff member. When they sign up or log in, their account will be automatically recognized as approved.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = {
+                        email = it
+                        emailError = null
+                    },
+                    label = { Text("Staff Email Address") },
+                    placeholder = { Text("e.g. trainer@ekta47gym.com") },
+                    isError = emailError != null,
+                    supportingText = emailError?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RoyalBlueAccent,
+                        unfocusedBorderColor = BorderSubtle
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("preauth_email_input")
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Staff Full Name (Optional)") },
+                    placeholder = { Text("e.g. Vikram Sharma") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RoyalBlueAccent,
+                        unfocusedBorderColor = BorderSubtle
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("preauth_name_input")
+                )
+
+                Text(
+                    text = "Assign Access Role",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = role == StaffAccessRole.TRAINER,
+                        onClick = { role = StaffAccessRole.TRAINER },
+                        label = { Text("Trainer") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TurquoiseSoft,
+                            selectedLabelColor = TurquoiseText
+                        )
+                    )
+                    FilterChip(
+                        selected = role == StaffAccessRole.STAFF,
+                        onClick = { role = StaffAccessRole.STAFF },
+                        label = { Text("Front Desk Staff") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RoyalBlueSoft,
+                            selectedLabelColor = RoyalBlueAccent
+                        )
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val cleanEmail = email.trim()
+                    if (cleanEmail.isBlank() || !android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+                        emailError = "Please enter a valid email address"
+                        return@Button
+                    }
+                    onConfirm(cleanEmail, name.trim(), role)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent)
+            ) {
+                Text("Pre-Authorize")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = TextMuted)
+            }
+        }
+    )
+}
+
+@Composable
 private fun GymMiniStat(label: String, value: String) {
     Column {
         Text(
@@ -830,3 +1377,4 @@ private fun GymMiniStat(label: String, value: String) {
         )
     }
 }
+

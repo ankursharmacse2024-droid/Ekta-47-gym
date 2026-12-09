@@ -40,7 +40,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 private const val MAX_RAW_IMAGE_BYTES = 5 * 1024 * 1024 // 5 MB
-private const val MAX_PHOTO_DIMENSION_PX = 1024
+private const val MAX_PHOTO_DIMENSION_PX = 512
 private val ALLOWED_MIME_TYPES = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
 
 data class PreparedMemberPhoto(
@@ -49,6 +49,27 @@ data class PreparedMemberPhoto(
     val width: Int,
     val height: Int
 )
+
+/**
+ * Normalizes an image source for Coil. If the source is a Base64 data URI (data:image/...;base64,...),
+ * it decodes it to a ByteArray so Coil can render and cache it natively without network calls.
+ */
+fun parseCoilImageModel(context: Context, rawSource: String?): Any? {
+    if (rawSource.isNullOrBlank()) return null
+    return if (rawSource.startsWith("data:")) {
+        try {
+            val base64Data = rawSource.substringAfter("base64,")
+            android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+        } catch (_: Exception) {
+            rawSource
+        }
+    } else {
+        ImageRequest.Builder(context)
+            .data(rawSource)
+            .crossfade(true)
+            .build()
+    }
+}
 
 fun createTempCameraImageUri(context: Context): Uri {
     val cameraDir = File(context.cacheDir, "camera").apply { mkdirs() }
@@ -151,7 +172,7 @@ suspend fun validateAndPrepareMemberPhoto(
         }
 
         val out = ByteArrayOutputStream()
-        finalBitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
+        finalBitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
         val jpegBytes = out.toByteArray()
         val width = finalBitmap.width
         val height = finalBitmap.height
@@ -219,6 +240,17 @@ private fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int): Bitmap {
 
 suspend fun loadImageBitmap(context: Context, imageUrl: String?): Bitmap? {
     if (imageUrl.isNullOrBlank()) return null
+    if (imageUrl.startsWith("data:")) {
+        return withContext(Dispatchers.IO) {
+            try {
+                val base64Data = imageUrl.substringAfter("base64,")
+                val bytes = android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
     return withContext(Dispatchers.IO) {
         try {
             val request = ImageRequest.Builder(context)

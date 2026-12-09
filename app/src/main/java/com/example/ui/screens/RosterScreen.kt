@@ -22,7 +22,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.HistoryEdu
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.RoyalBlueAccent
+import com.example.ui.theme.TurquoisePrimary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -84,6 +89,8 @@ fun RosterScreen(
     onSortChange: (RosterSortOrder) -> Unit,
     onPlanChange: (PlanFilter) -> Unit,
     onAddMember: () -> Unit,
+    onAddNewMember: () -> Unit = onAddMember,
+    onAddExistingMember: () -> Unit = onAddMember,
     onCheckIn: (GymMember) -> Unit,
     onRenew: (GymMember) -> Unit,
     onToggleBlock: (GymMember) -> Unit,
@@ -158,6 +165,106 @@ fun RosterScreen(
                     onSelect = onPlanChange,
                     tag = "dropdown_all_plans"
                 )
+            }
+
+            // 2 Clearly Distinguishable Member Registration Options
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Option A: Add New Member
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = TurquoiseSoft,
+                    border = BorderStroke(1.2.dp, TurquoisePrimary),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onAddNewMember() }
+                        .testTag("action_add_new_member_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = TurquoisePrimary,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = "New Member",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "Add New Member",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TurquoiseText,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "First-time joiner",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+
+                // Option B: Add Existing Member
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.2.dp, RoyalBlueAccent),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onAddExistingMember() }
+                        .testTag("action_add_existing_member_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = RoyalBlueAccent,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.HistoryEdu,
+                                    contentDescription = "Existing Member",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "Add Existing Member",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Pre-app history & dues",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
             }
 
             // Count + NEXT AUTO ID bar matching Screenshot 1

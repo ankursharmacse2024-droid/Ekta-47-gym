@@ -27,7 +27,9 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TableChart
@@ -37,9 +39,17 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import java.util.Locale
+import kotlin.math.atan2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -140,13 +150,13 @@ fun ReportsScreen(
     }
 
     val planDueMembers = remember(members) {
-        members.filter { it.statusEnum != MembershipStatus.ACTIVE || !it.accessEnabled }
+        members.filter { it.statusEnum != MembershipStatus.ACTIVE || !it.accessEnabled || it.dueAmountCents > 0L }
             .sortedBy { it.daysRemaining }
     }
     val ptPlanDueMembers = remember(members) {
         members.filter {
             !it.trainerName.isNullOrBlank() &&
-                (it.statusEnum != MembershipStatus.ACTIVE || it.daysRemaining <= 7L)
+                (it.statusEnum != MembershipStatus.ACTIVE || it.daysRemaining <= 7L || it.dueAmountCents > 0L)
         }.sortedBy { it.daysRemaining }
     }
 
@@ -308,6 +318,15 @@ fun ReportsScreen(
                     }
 
                     item {
+                        InteractiveAnalyticsPieChartCard(
+                            members = members,
+                            initialCategoryType = AnalyticsCategoryType.STATUS,
+                            onOpenMemberDetail = onOpenMemberDetail,
+                            onRenewMember = onRenewMember
+                        )
+                    }
+
+                    item {
                         if (revenueHistoryState is UiState.Loading) {
                             Box(
                                 modifier = Modifier
@@ -388,6 +407,15 @@ fun ReportsScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+
+                    item {
+                        InteractiveAnalyticsPieChartCard(
+                            members = members,
+                            initialCategoryType = AnalyticsCategoryType.PLANS,
+                            onOpenMemberDetail = onOpenMemberDetail,
+                            onRenewMember = onRenewMember
+                        )
                     }
 
                     item {
@@ -503,11 +531,11 @@ fun ReportsScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             KpiMetricCard(
-                                title = "Manual / At Risk",
-                                value = "${metrics.manualBillingCount + metrics.autoPayAtRiskCount}",
-                                subtitle = "Requires desk follow-up",
-                                icon = Icons.Rounded.Refresh,
-                                accentColor = RoyalBlueAccent,
+                                title = "Outstanding Dues",
+                                value = formatCurrencyCents(metrics.totalOutstandingCents),
+                                subtitle = "${metrics.overdueMemberCount} overdue • ${metrics.expiringMemberCount} expiring",
+                                icon = Icons.Rounded.TrendingUp,
+                                accentColor = StatusExpiredAccent,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1106,6 +1134,467 @@ private fun ReportDueMemberCard(
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum class AnalyticsCategoryType(val label: String) {
+    STATUS("Status"),
+    PLANS("Plans"),
+    PT("Coaching")
+}
+
+data class PieSegmentData(
+    val id: String,
+    val label: String,
+    val count: Int,
+    val color: Color,
+    val members: List<GymMember>
+)
+
+@Composable
+fun InteractiveAnalyticsPieChartCard(
+    members: List<GymMember>,
+    initialCategoryType: AnalyticsCategoryType = AnalyticsCategoryType.STATUS,
+    onOpenMemberDetail: (GymMember) -> Unit,
+    onRenewMember: (GymMember) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedCategoryType by remember { mutableStateOf(initialCategoryType) }
+    var selectedSegmentId by remember { mutableStateOf<String?>(null) }
+
+    val segments = remember(members, selectedCategoryType) {
+        when (selectedCategoryType) {
+            AnalyticsCategoryType.STATUS -> {
+                val active = members.filter { it.statusEnum == MembershipStatus.ACTIVE && it.accessEnabled }
+                val expiring = members.filter { it.statusEnum == MembershipStatus.EXPIRING }
+                val expired = members.filter { it.statusEnum == MembershipStatus.EXPIRED || !it.accessEnabled }
+                listOf(
+                    PieSegmentData("active", "Active Members", active.size, TopBarTurquoise, active),
+                    PieSegmentData("expiring", "Expiring Soon", expiring.size, Color(0xFFF57C00), expiring),
+                    PieSegmentData("expired", "Expired Members", expired.size, StatusExpiredAccent, expired)
+                )
+            }
+            AnalyticsCategoryType.PLANS -> {
+                val foundation = members.filter { it.tierEnum == MembershipTier.FOUNDATION }
+                val performance = members.filter { it.tierEnum == MembershipTier.PERFORMANCE }
+                val blackCard = members.filter { it.tierEnum == MembershipTier.BLACK_CARD }
+                listOf(
+                    PieSegmentData("foundation", "Foundation (3M)", foundation.size, RoyalBlueAccent, foundation),
+                    PieSegmentData("performance", "Performance (6M)", performance.size, TopBarTurquoise, performance),
+                    PieSegmentData("black_card", "VIP Black Card (12M)", blackCard.size, Color(0xFF37474F), blackCard)
+                )
+            }
+            AnalyticsCategoryType.PT -> {
+                val withPt = members.filter { !it.trainerName.isNullOrBlank() }
+                val regular = members.filter { it.trainerName.isNullOrBlank() }
+                listOf(
+                    PieSegmentData("with_pt", "Personal Training", withPt.size, TopBarTurquoise, withPt),
+                    PieSegmentData("regular", "General Floor", regular.size, Color(0xFF78909C), regular)
+                )
+            }
+        }
+    }
+
+    val totalCount = remember(segments) { segments.sumOf { it.count } }
+    val selectedSegment = remember(segments, selectedSegmentId) {
+        segments.firstOrNull { it.id == selectedSegmentId }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SurfaceCard,
+        border = BorderStroke(1.dp, BorderSubtle),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("interactive_pie_chart_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (selectedSegment != null) {
+                // Drilled-down records view
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = { selectedSegmentId = null },
+                            modifier = Modifier.size(34.dp).testTag("pie_drilldown_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Return to Chart",
+                                tint = RoyalBlueAccent
+                            )
+                        }
+                        TextButton(onClick = { selectedSegmentId = null }) {
+                            Text(
+                                text = "Return to Overview",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = RoyalBlueAccent
+                            )
+                        }
+                    }
+                    val pct = if (totalCount > 0) (selectedSegment.count.toFloat() / totalCount * 100f) else 0f
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = selectedSegment.color.copy(alpha = 0.15f)
+                    ) {
+                        Text(
+                            text = "${selectedSegment.count} (${String.format(Locale.getDefault(), "%.1f%%", pct)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = selectedSegment.color,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(selectedSegment.color)
+                    )
+                    Text(
+                        text = "${selectedSegment.label} Records (${selectedSegment.members.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                }
+
+                if (selectedSegment.members.isEmpty()) {
+                    Text(
+                        text = "No records found in this category.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        selectedSegment.members.forEach { member ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = SurfaceCanvas,
+                                border = BorderStroke(1.dp, BorderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenMemberDetail(member) }
+                                    .testTag("pie_record_${member.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = member.fullName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TextPrimary
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = SurfaceSubtle
+                                            ) {
+                                                Text(
+                                                    text = member.displayMemberId,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TextMuted,
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        val subInfo = listOfNotNull(
+                                            member.displayPlanName,
+                                            formatCurrencyCents(member.monthlyFeeCents),
+                                            if (member.daysRemaining < 0) "Expired ${-member.daysRemaining}d ago"
+                                            else "${member.daysRemaining} days left"
+                                        ).joinToString(" • ")
+                                        Text(
+                                            text = subInfo,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (member.statusEnum != MembershipStatus.ACTIVE || !member.accessEnabled) {
+                                            Button(
+                                                onClick = { onRenewMember(member) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent),
+                                                shape = RoundedCornerShape(6.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("Renew", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onOpenMemberDetail(member) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            border = BorderStroke(1.dp, BorderSubtle),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(30.dp)
+                                        ) {
+                                            Text("View", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Overview Interactive Pie Chart
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PieChart,
+                            contentDescription = null,
+                            tint = TopBarTurquoise,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "ANALYTICS PIE CHART",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Tap segment or category to view records",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    // Category Selector Chips
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        AnalyticsCategoryType.entries.forEach { cat ->
+                            val isSel = cat == selectedCategoryType
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isSel) TopBarTurquoise else SurfaceCanvas,
+                                border = BorderStroke(1.dp, if (isSel) TopBarTurquoise else BorderSubtle),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        selectedCategoryType = cat
+                                        selectedSegmentId = null
+                                    }
+                            ) {
+                                Text(
+                                    text = cat.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) Color.White else TextMuted,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = BorderSubtle)
+
+                if (totalCount == 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No member records in Firestore database yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        // Canvas Donut/Pie Chart
+                        Box(
+                            modifier = Modifier
+                                .size(160.dp)
+                                .testTag("pie_chart_canvas_box"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(segments, totalCount) {
+                                        detectTapGestures { offset ->
+                                            if (totalCount <= 0) return@detectTapGestures
+                                            val cx = size.width / 2f
+                                            val cy = size.height / 2f
+                                            val dx = offset.x - cx
+                                            val dy = offset.y - cy
+                                            val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                                            if (dist >= 15.dp.toPx() && dist <= (size.width / 2f) + 15.dp.toPx()) {
+                                                var angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                                                angle = (angle + 90f + 360f) % 360f
+                                                var currentAngle = 0f
+                                                for (seg in segments) {
+                                                    val sweep = (seg.count.toFloat() / totalCount) * 360f
+                                                    if (angle >= currentAngle && angle <= currentAngle + sweep) {
+                                                        selectedSegmentId = seg.id
+                                                        break
+                                                    }
+                                                    currentAngle += sweep
+                                                }
+                                            }
+                                        }
+                                    }
+                            ) {
+                                val strokeWidth = 26.dp.toPx()
+                                val radius = (size.minDimension - strokeWidth) / 2f
+                                val topLeft = Offset(
+                                    (size.width - radius * 2f) / 2f,
+                                    (size.height - radius * 2f) / 2f
+                                )
+                                val arcSize = Size(radius * 2f, radius * 2f)
+                                var startAngle = -90f
+
+                                segments.forEach { seg ->
+                                    val sweep = (seg.count.toFloat() / totalCount) * 360f
+                                    if (sweep > 0f) {
+                                        drawArc(
+                                            color = seg.color,
+                                            startAngle = startAngle,
+                                            sweepAngle = sweep,
+                                            useCenter = false,
+                                            topLeft = topLeft,
+                                            size = arcSize,
+                                            style = Stroke(width = strokeWidth)
+                                        )
+                                        startAngle += sweep
+                                    }
+                                }
+                            }
+
+                            // Center text inside donut
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "$totalCount",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "MEMBERS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        // Legend Breakdown with interactive click-to-drilldown
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            segments.forEach { seg ->
+                                val pct = if (totalCount > 0) (seg.count.toFloat() / totalCount * 100f) else 0f
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = SurfaceCanvas,
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedSegmentId = seg.id }
+                                        .testTag("pie_legend_${seg.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(seg.color)
+                                            )
+                                            Text(
+                                                text = seg.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "${seg.count}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TextPrimary
+                                            )
+                                            Text(
+                                                text = "(${String.format(Locale.getDefault(), "%.1f%%", pct)})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextMuted
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

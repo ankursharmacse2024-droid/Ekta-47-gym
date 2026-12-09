@@ -177,10 +177,11 @@ fun MemberDetailScreen(
     var showIdCard by remember { mutableStateOf(false) }
     var showEditPhotoDialog by remember { mutableStateOf(false) }
 
-    val joinedLabel = remember(member.createdAt) {
-        member.createdAt?.toDate()?.let {
-            SimpleDateFormat("MMM yyyy", Locale.getDefault()).format(it)
-        } ?: "Registered"
+    val joinedLabel = remember(member.createdAt, member.joiningDateFormatted) {
+        member.joiningDateFormatted?.takeIf { it.isNotBlank() }
+            ?: member.createdAt?.toDate()?.let {
+                SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(it)
+            } ?: "Registered"
     }
 
     val ringColor = when {
@@ -333,20 +334,33 @@ fun MemberDetailScreen(
                                     StatusPill(status = member.statusEnum)
                                 }
                                 Text(
-                                    text = "Member ID: ${member.displayMemberId} • Joined $joinedLabel",
+                                    text = buildString {
+                                        append("Member ID: ${member.displayMemberId} • Joined $joinedLabel")
+                                        if (member.isExistingMember) append(" (Pre-App Member)")
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary
                                 )
                                 Text(
                                     text = listOfNotNull(
                                         member.phone.takeIf { it.isNotBlank() },
-                                        member.email?.takeIf { it.isNotBlank() }
+                                        member.email?.takeIf { it.isNotBlank() },
+                                        member.gender?.takeIf { it.isNotBlank() },
+                                        member.address?.takeIf { it.isNotBlank() }
                                     ).joinToString(" • "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextMuted,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (member.dueAmountCents > 0L) {
+                                    Text(
+                                        text = "Pending Dues: ${formatCurrencyCents(member.dueAmountCents)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StatusExpiredText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 TextButton(
                                     onClick = { showEditPhotoDialog = true },

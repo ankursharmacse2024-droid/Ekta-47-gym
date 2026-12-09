@@ -25,29 +25,14 @@ service firebase.storage {
     }
 
     // Member profile photos stored under members/{memberId}/profile/{fileName}
+    match /members/{memberId}/profile {
+      allow list: if isSignedIn() && isValidId(memberId);
+    }
+
     match /members/{memberId}/profile/{fileName} {
-      allow read: if isSignedIn() &&
-                     isValidId(memberId) &&
-                     resource != null &&
-                     resource.metadata != null &&
-                     resource.metadata.ownerUid == request.auth.uid;
-
-      allow create: if isSignedIn() &&
-                       isValidId(memberId) &&
-                       isValidImageUpload();
-
-      allow update: if isSignedIn() &&
-                       isValidId(memberId) &&
-                       resource != null &&
-                       resource.metadata != null &&
-                       resource.metadata.ownerUid == request.auth.uid &&
-                       isValidImageUpload();
-
-      allow delete: if isSignedIn() &&
-                       isValidId(memberId) &&
-                       resource != null &&
-                       resource.metadata != null &&
-                       resource.metadata.ownerUid == request.auth.uid;
+      allow read, list: if isSignedIn() && isValidId(memberId);
+      allow create, update: if isSignedIn() && isValidId(memberId) && isValidImageUpload();
+      allow delete: if isSignedIn() && isValidId(memberId);
     }
 
     // Gym logo and UPI QR uploads scoped to authenticated owner under gym/{userId}/{folder}/{fileName}

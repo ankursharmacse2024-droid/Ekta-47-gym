@@ -22,16 +22,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.HistoryEdu
 import androidx.compose.material.icons.rounded.HowToReg
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
+import java.util.Date
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +101,7 @@ import com.example.ui.theme.StatusExpiredText
 import com.example.ui.theme.SurfaceCanvas
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceSubtle
+import com.example.ui.theme.TabularMetricStyle
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -463,8 +471,226 @@ fun MemberPhotoPickerSection(
     }
 }
 
+fun showAndroidDatePicker(
+    context: Context,
+    initialDateStr: String? = null,
+    onDatePicked: (String) -> Unit
+) {
+    val cal = Calendar.getInstance()
+    if (!initialDateStr.isNullOrBlank()) {
+        try {
+            val parsed = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).parse(initialDateStr)
+            if (parsed != null) cal.time = parsed
+        } catch (_: Exception) {}
+    }
+    android.app.DatePickerDialog(
+        context,
+        { _, y, m, d ->
+            val sel = Calendar.getInstance().apply {
+                set(Calendar.YEAR, y)
+                set(Calendar.MONTH, m)
+                set(Calendar.DAY_OF_MONTH, d)
+            }
+            val formatted = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(sel.time)
+            onDatePicked(formatted)
+        },
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH),
+        cal.get(Calendar.DAY_OF_MONTH)
+    ).show()
+}
+
 @Composable
-fun AddMemberDialog(
+fun ClickableDateField(
+    label: String,
+    value: String,
+    placeholder: String = "Tap to pick date",
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = SurfaceCanvas,
+        border = BorderStroke(1.dp, if (value.isNotBlank()) TurquoisePrimary else BorderSubtle),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+                Text(
+                    text = if (value.isNotBlank()) value else placeholder,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (value.isNotBlank()) TextPrimary else TextMuted,
+                    fontWeight = if (value.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+            Icon(
+                imageVector = Icons.Rounded.CalendarToday,
+                contentDescription = "Pick $label",
+                tint = if (value.isNotBlank()) TurquoisePrimary else TextMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun MemberRegistrationTypeDialog(
+    onDismiss: () -> Unit,
+    onSelectAddNew: () -> Unit,
+    onSelectAddExisting: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(14.dp),
+        containerColor = SurfaceCard,
+        title = {
+            Column {
+                Text(
+                    text = "MEMBER REGISTRATION",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TurquoisePrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Select Registration Type",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Choose whether this member is joining for the first time or already has existing membership history.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                // Option 1: Add New Member
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = TurquoiseSoft,
+                    border = BorderStroke(1.5.dp, TurquoisePrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            onDismiss()
+                            onSelectAddNew()
+                        }
+                        .testTag("select_add_new_member_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = TurquoisePrimary,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PersonAdd,
+                                    contentDescription = "New Member",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Add New Member",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TurquoiseText,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "For members joining EKTA 47 GYM for the first time. Auto ID, current start date & auto expiry calculation.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                // Option 2: Add Existing Member
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceCanvas,
+                    border = BorderStroke(1.5.dp, RoyalBlueAccent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            onDismiss()
+                            onSelectAddExisting()
+                        }
+                        .testTag("select_add_existing_member_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = RoyalBlueAccent,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.HistoryEdu,
+                                    contentDescription = "Existing Member",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Add Existing Member",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "For members who joined before the app. Enter historical joining date, custom expiry date, previous payments & pending dues.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun AddNewMemberDialog(
     existingMembers: List<GymMember>,
     plans: List<MembershipPlan>,
     gymSettings: GymSettings?,
@@ -488,25 +714,43 @@ fun AddMemberDialog(
         lockerNumber: String?,
         trainerName: String?,
         autoRenew: Boolean,
-        photoBytes: ByteArray?
+        photoBytes: ByteArray?,
+        address: String?,
+        gender: String?,
+        startDateFormatted: String,
+        expiryDateFormatted: String,
+        amountPaidCents: Long,
+        pendingDueCents: Long,
+        paymentDateFormatted: String,
+        registrationFeeCents: Long
     ) -> Unit
 ) {
+    val context = LocalContext.current
     val activePlans = remember(plans) { plans.filter { it.isActive } }
     val currency = gymSettings?.currency ?: "INR"
     val autoMemberId = remember(gymSettings, existingMembers) {
         computeNextSequentialMemberCode(gymSettings, existingMembers)
     }
 
+    val todayFormatted = remember {
+        SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date())
+    }
+
     var fullName by remember { mutableStateOf("") }
     var memberCode by remember(autoMemberId) { mutableStateOf(autoMemberId) }
     var phone by remember { mutableStateOf("+91 ") }
     var email by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var selectedGender by remember { mutableStateOf("Male") }
     var locker by remember { mutableStateOf("L-${(10..59).random()}") }
-    var selectedPlan by remember(activePlans) {
-        mutableStateOf(activePlans.firstOrNull())
-    }
+    var selectedPlan by remember(activePlans) { mutableStateOf(activePlans.firstOrNull()) }
     var selectedTier by remember { mutableStateOf(MembershipTier.PERFORMANCE) }
     var selectedTrainer by remember { mutableStateOf(trainerNames.firstOrNull() ?: "") }
+    var startDateStr by remember { mutableStateOf(todayFormatted) }
+    var paymentDateStr by remember { mutableStateOf(todayFormatted) }
+
+    val configuredRegFeeCents = gymSettings?.oneTimeRegistrationFeeCents ?: 20000L
+
     var daysText by remember(activePlans) {
         mutableStateOf((activePlans.firstOrNull()?.durationDays ?: 30L).toString())
     }
@@ -515,6 +759,40 @@ fun AddMemberDialog(
             ?: MembershipTier.PERFORMANCE.defaultFeeCents.toLong()
         mutableStateOf(formatMajorAmountInput(defaultCents))
     }
+
+    val baseFeeCents = selectedPlan?.priceCents ?: selectedTier.defaultFeeCents.toLong()
+    val parsedChargedCents = parseMajorCurrencyToCents(feeText)
+    val effectiveFeeCents = parsedChargedCents ?: baseFeeCents
+    val totalPayableCents = configuredRegFeeCents + effectiveFeeCents
+
+    var amountPaidText by remember(totalPayableCents) {
+        mutableStateOf(formatMajorAmountInput(totalPayableCents))
+    }
+    val parsedAmountPaidCents = parseMajorCurrencyToCents(amountPaidText) ?: totalPayableCents
+    val remainingBalanceCents = (totalPayableCents - parsedAmountPaidCents).coerceAtLeast(0L)
+    val discountCents = (baseFeeCents - effectiveFeeCents).coerceAtLeast(0L)
+
+    // Calculate expiry date automatically based on start date and plan
+    val calculatedExpiryDateStr = remember(startDateStr, selectedPlan, daysText) {
+        val durationMonths = selectedPlan?.durationMonths ?: 1L
+        try {
+            val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+            val parsedDate = sdf.parse(startDateStr) ?: Date()
+            val cal = Calendar.getInstance().apply {
+                time = parsedDate
+                add(Calendar.MONTH, durationMonths.toInt())
+                if (durationMonths == 12L) add(Calendar.DAY_OF_YEAR, 5)
+            }
+            sdf.format(cal.time)
+        } catch (_: Exception) {
+            val cal = Calendar.getInstance().apply {
+                val d = daysText.toIntOrNull() ?: 30
+                add(Calendar.DAY_OF_YEAR, d)
+            }
+            SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(cal.time)
+        }
+    }
+
     var paymentMethod by remember(paymentSettings) {
         mutableStateOf(paymentSettings?.acceptedMethods?.firstOrNull() ?: PaymentMethod.CASH)
     }
@@ -524,11 +802,6 @@ fun AddMemberDialog(
     var selectedPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
     var photoError by remember { mutableStateOf<String?>(null) }
-
-    val baseFeeCents = selectedPlan?.priceCents ?: selectedTier.defaultFeeCents.toLong()
-    val parsedChargedCents = parseMajorCurrencyToCents(feeText)
-    val effectiveChargedCents = parsedChargedCents ?: baseFeeCents
-    val discountCents = (baseFeeCents - effectiveChargedCents).coerceAtLeast(0L)
 
     val cleanCode = memberCode.trim().removePrefix("#")
     val isDuplicateId = remember(cleanCode, existingMembers) {
@@ -547,7 +820,7 @@ fun AddMemberDialog(
 
     val canSubmit = !isProcessingPhoto &&
         fullName.trim().length >= 2 &&
-        cleanCode.length >= 2 &&
+        cleanCode.isNotEmpty() &&
         !isDuplicateId &&
         phone.trim().length >= 5 &&
         parsedChargedCents != null
@@ -559,12 +832,13 @@ fun AddMemberDialog(
         title = {
             Column {
                 Text(
-                    text = "${gymSettings?.gymName?.takeIf { it.isNotBlank() } ?: "EKTA 47 GYM"} • REGISTRATION",
+                    text = "${gymSettings?.gymName?.takeIf { it.isNotBlank() } ?: "EKTA 47 GYM"} • NEW MEMBER",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TurquoisePrimary
+                    color = TurquoisePrimary,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Add Member",
+                    text = "Add New Member",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
@@ -591,12 +865,13 @@ fun AddMemberDialog(
                 OutlinedTextField(
                     value = fullName,
                     onValueChange = { fullName = it },
-                    label = { Text("Full Name") },
+                    label = { Text("Full Name *") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("add_member_name_input")
                 )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = memberCode,
@@ -611,10 +886,10 @@ fun AddMemberDialog(
                     OutlinedTextField(
                         value = daysText,
                         onValueChange = { daysText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text("Days") },
+                        label = { Text("Duration (Days)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        modifier = Modifier.width(88.dp)
+                        modifier = Modifier.width(110.dp)
                     )
                 }
                 if (isDuplicateId) {
@@ -624,15 +899,17 @@ fun AddMemberDialog(
                         color = StatusExpiredText
                     )
                 }
+
                 OutlinedTextField(
                     value = phone,
                     onValueChange = { phone = it },
-                    label = { Text("Mobile / WhatsApp") },
+                    label = { Text("Mobile Number *") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("add_member_phone_input")
                 )
+
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
@@ -640,25 +917,40 @@ fun AddMemberDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = locker,
-                        onValueChange = { locker = it },
-                        label = { Text("Locker") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
+
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = { Text("Address (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Gender Selection
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "GENDER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        fontWeight = FontWeight.Bold
                     )
-                    OutlinedTextField(
-                        value = selectedTrainer,
-                        onValueChange = { selectedTrainer = it },
-                        label = { Text("Trainer") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.4f)
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Male", "Female", "Other").forEach { g ->
+                            FilterChip(
+                                selected = selectedGender == g,
+                                onClick = { selectedGender = g },
+                                label = { Text(g, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = TurquoiseSoft,
+                                    selectedLabelColor = TurquoiseText
+                                )
+                            )
+                        }
+                    }
                 }
 
                 Text(
-                    text = "SELECT ACTIVE MEMBERSHIP PLAN",
+                    text = "SELECT MEMBERSHIP PLAN",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted,
                     fontWeight = FontWeight.Bold
@@ -682,6 +974,7 @@ fun AddMemberDialog(
                                         selectedTier = plan.legacyTier
                                         daysText = plan.durationDays.toString()
                                         feeText = formatMajorAmountInput(plan.priceCents)
+                                        amountPaidText = formatMajorAmountInput(plan.priceCents + configuredRegFeeCents)
                                     }
                                     .testTag("add_member_plan_${plan.id}")
                             ) {
@@ -698,7 +991,7 @@ fun AddMemberDialog(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "${plan.durationDisplayLabel} (${plan.durationDays}d)",
+                                            text = "${plan.durationDisplayLabel} (${plan.durationDays} days)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = TextMuted
                                         )
@@ -713,56 +1006,215 @@ fun AddMemberDialog(
                             }
                         }
                     }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MembershipTier.entries.forEach { tier ->
-                            FilterChip(
-                                selected = selectedTier == tier,
-                                onClick = {
-                                    selectedTier = tier
-                                    feeText = formatMajorAmountInput(tier.defaultFeeCents.toLong())
-                                },
-                                label = {
-                                    Text(
-                                        text = "${tier.planTitle} (${formatMoneyCents(tier.defaultFeeCents.toLong(), currency)})",
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = TurquoiseSoft,
-                                    selectedLabelColor = TurquoiseText
-                                )
+                }
+
+                // Membership Dates
+                Text(
+                    text = "MEMBERSHIP DATES",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontWeight = FontWeight.Bold
+                )
+                ClickableDateField(
+                    label = "Membership Start Date (Default: Today)",
+                    value = startDateStr,
+                    onClick = {
+                        showAndroidDatePicker(context, startDateStr) { newDate ->
+                            startDateStr = newDate
+                        }
+                    }
+                )
+
+                // Calculated Expiry Date Badge
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceCanvas,
+                    border = BorderStroke(1.dp, TurquoisePrimary),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "Auto-Calculated Expiry Date",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TurquoisePrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = calculatedExpiryDateStr,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = TurquoiseSoft
+                        ) {
+                            Text(
+                                text = selectedPlan?.durationDisplayLabel ?: "${daysText}d",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TurquoiseText,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
                 }
 
-                // Editable Fee / Discount section
+                // Membership Fee & Amount Paid Breakdown
+                Text(
+                    text = "FEE & PAYMENT BREAKDOWN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // 1. One-Time Registration Fee Card
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = TurquoiseSoft,
+                    border = BorderStroke(1.dp, TurquoisePrimary),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(
+                                text = "One-Time Registration Fee",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TurquoiseText,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Charged once only for newly joining members",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+                        Text(
+                            text = formatMoneyCents(configuredRegFeeCents, currency),
+                            style = TabularMetricStyle,
+                            color = TurquoiseText,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // 2. Membership Plan Fee input
                 OutlinedTextField(
                     value = feeText,
-                    onValueChange = { if (isAdmin) feeText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    enabled = isAdmin,
-                    label = {
-                        Text(
-                            if (isAdmin) "Collected Fee ($currency — edit for discount)"
-                            else "Plan Fee ($currency — Admin price)"
-                        )
+                    onValueChange = {
+                        if (isAdmin) {
+                            feeText = it.filter { ch -> ch.isDigit() || ch == '.' }
+                            val newParsed = parseMajorCurrencyToCents(feeText) ?: baseFeeCents
+                            amountPaidText = formatMajorAmountInput(newParsed + configuredRegFeeCents)
+                        }
                     },
+                    enabled = isAdmin,
+                    label = { Text("Membership Plan Fee ($currency)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    isError = parsedChargedCents == null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("add_member_fee_input")
+                    modifier = Modifier.fillMaxWidth()
                 )
-                if (discountCents > 0L) {
-                    Text(
-                        text = "Standard: ${formatMoneyCents(baseFeeCents, currency)} • Discount applied: ${formatMoneyCents(discountCents, currency)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StatusActiveText,
-                        fontWeight = FontWeight.SemiBold
-                    )
+
+                // 3. Clear Breakdown Table Card
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceCanvas,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("One-Time Registration Fee:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text(formatMoneyCents(configuredRegFeeCents, currency), style = TabularMetricStyle, color = TextPrimary)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Membership Plan Fee:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text(formatMoneyCents(effectiveFeeCents, currency), style = TabularMetricStyle, color = TextPrimary)
+                        }
+                        HorizontalDivider(color = BorderSubtle)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Total Amount Payable:", style = MaterialTheme.typography.labelMedium, color = TurquoisePrimary, fontWeight = FontWeight.Bold)
+                            Text(formatMoneyCents(totalPayableCents, currency), style = TabularMetricStyle, color = TurquoisePrimary, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
+
+                // 4. Amount Paid input
+                OutlinedTextField(
+                    value = amountPaidText,
+                    onValueChange = {
+                        amountPaidText = it.filter { ch -> ch.isDigit() || ch == '.' }
+                    },
+                    label = { Text("Amount Paid ($currency) *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // 5. Remaining Balance Live Status
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (remainingBalanceCents > 0L) SurfaceCanvas else TurquoiseSoft,
+                    border = BorderStroke(
+                        1.dp,
+                        if (remainingBalanceCents > 0L) StatusExpiredAccent else TurquoisePrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (remainingBalanceCents > 0L) "Remaining Balance:" else "Payment Status:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (remainingBalanceCents > 0L)
+                                "${formatMoneyCents(remainingBalanceCents, currency)} (Remaining Balance)"
+                            else
+                                "✓ Paid in Full (${formatMoneyCents(0L, currency)} Balance)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (remainingBalanceCents > 0L) StatusExpiredText else StatusActiveText,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                ClickableDateField(
+                    label = "Payment Date",
+                    value = paymentDateStr,
+                    onClick = {
+                        showAndroidDatePicker(context, paymentDateStr) { newDate ->
+                            paymentDateStr = newDate
+                        }
+                    }
+                )
 
                 PaymentMethodSelectorSection(
                     selectedMethod = paymentMethod,
@@ -773,6 +1225,23 @@ fun AddMemberDialog(
                     onNotesChange = { paymentNotes = it },
                     paymentSettings = paymentSettings
                 )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = locker,
+                        onValueChange = { locker = it },
+                        label = { Text("Locker") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = selectedTrainer,
+                        onValueChange = { selectedTrainer = it },
+                        label = { Text("Trainer") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.4f)
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -801,6 +1270,7 @@ fun AddMemberDialog(
                 onClick = {
                     val planSnapshot = selectedPlan
                     val tierFallback = planSnapshot?.legacyTier ?: selectedTier
+                    val finalDays = daysText.toLongOrNull() ?: planSnapshot?.durationDays ?: 30L
                     onConfirm(
                         cleanCode,
                         fullName,
@@ -808,8 +1278,8 @@ fun AddMemberDialog(
                         email.ifBlank { null },
                         planSnapshot,
                         tierFallback,
-                        daysText.toLongOrNull() ?: planSnapshot?.durationDays ?: 30L,
-                        effectiveChargedCents,
+                        finalDays,
+                        effectiveFeeCents,
                         discountCents,
                         paymentMethod,
                         transactionRef,
@@ -817,7 +1287,15 @@ fun AddMemberDialog(
                         locker.ifBlank { null },
                         selectedTrainer.ifBlank { null },
                         autoRenew,
-                        selectedPhotoBytes
+                        selectedPhotoBytes,
+                        address.ifBlank { null },
+                        selectedGender,
+                        startDateStr,
+                        calculatedExpiryDateStr,
+                        parsedAmountPaidCents,
+                        remainingBalanceCents,
+                        paymentDateStr,
+                        configuredRegFeeCents
                     )
                     onDismiss()
                 },
@@ -828,13 +1306,602 @@ fun AddMemberDialog(
                     .height(48.dp)
                     .testTag("add_member_submit_button")
             ) {
-                Text("Add & Collect ${formatMoneyCents(effectiveChargedCents, currency)}")
+                Text("Register & Collect ${formatMoneyCents(parsedAmountPaidCents, currency)}")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) {
                 Text("Cancel")
             }
+        }
+    )
+}
+
+@Composable
+fun AddExistingMemberDialog(
+    existingMembers: List<GymMember>,
+    plans: List<MembershipPlan>,
+    gymSettings: GymSettings?,
+    isAdmin: Boolean,
+    trainerNames: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        memberCode: String,
+        fullName: String,
+        phone: String,
+        email: String?,
+        address: String?,
+        gender: String?,
+        originalJoiningDateStr: String,
+        selectedPlan: MembershipPlan?,
+        fallbackTier: MembershipTier,
+        previousStartDateStr: String,
+        customExpiryDateStr: String,
+        membershipStatus: MembershipStatus,
+        membershipFeeCents: Long,
+        totalPaidCents: Long,
+        pendingDueCents: Long,
+        lastPaymentDateStr: String?,
+        paymentHistoryNotes: String?,
+        lockerNumber: String?,
+        trainerName: String?,
+        photoBytes: ByteArray?
+    ) -> Unit
+) {
+    val context = LocalContext.current
+    val activePlans = remember(plans) { plans.filter { it.isActive } }
+    val currency = gymSettings?.currency ?: "INR"
+
+    var fullName by remember { mutableStateOf("") }
+    var existingMemberIdInput by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("+91 ") }
+    var email by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var selectedGender by remember { mutableStateOf("Male") }
+    var locker by remember { mutableStateOf("") }
+    var selectedTrainer by remember { mutableStateOf(trainerNames.firstOrNull() ?: "") }
+
+    // Dates for existing member: do NOT force today!
+    var originalJoiningDateStr by remember { mutableStateOf("") }
+    var previousStartDateStr by remember { mutableStateOf("") }
+    var customExpiryDateStr by remember { mutableStateOf("") }
+    var lastPaymentDateStr by remember { mutableStateOf("") }
+
+    var selectedPlan by remember(activePlans) { mutableStateOf(activePlans.firstOrNull()) }
+    var selectedTier by remember { mutableStateOf(MembershipTier.PERFORMANCE) }
+
+    // Explicit status override (Active, Expired, On Hold)
+    var explicitStatus by remember { mutableStateOf<MembershipStatus?>(null) }
+
+    // Dynamic days diff calculation from custom expiry date
+    val expiryDaysRemaining = remember(customExpiryDateStr) {
+        if (customExpiryDateStr.isBlank()) null
+        else {
+            try {
+                val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+                val expDate = sdf.parse(customExpiryDateStr)
+                if (expDate != null) {
+                    val nowCal = Calendar.getInstance().apply {
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val expCal = Calendar.getInstance().apply {
+                        time = expDate
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    (expCal.timeInMillis - nowCal.timeInMillis) / (1000L * 60L * 60L * 24L)
+                } else null
+            } catch (_: Exception) { null }
+        }
+    }
+
+    val inferredStatus = remember(expiryDaysRemaining) {
+        when {
+            expiryDaysRemaining == null -> MembershipStatus.ACTIVE
+            expiryDaysRemaining < 0L -> MembershipStatus.EXPIRED
+            expiryDaysRemaining <= 7L -> MembershipStatus.EXPIRING
+            else -> MembershipStatus.ACTIVE
+        }
+    }
+
+    val currentStatus = explicitStatus ?: inferredStatus
+
+    var feeText by remember(selectedPlan) {
+        val defaultCents = selectedPlan?.priceCents ?: MembershipTier.PERFORMANCE.defaultFeeCents.toLong()
+        mutableStateOf(formatMajorAmountInput(defaultCents))
+    }
+    var totalPaidText by remember { mutableStateOf("") }
+    var customPendingDuesText by remember { mutableStateOf("") }
+    var paymentHistoryNotes by remember { mutableStateOf("") }
+
+    val parsedFeeCents = parseMajorCurrencyToCents(feeText) ?: 0L
+    val parsedTotalPaidCents = parseMajorCurrencyToCents(totalPaidText) ?: 0L
+    val autoPendingDuesCents = (parsedFeeCents - parsedTotalPaidCents).coerceAtLeast(0L)
+    val effectivePendingDueCents = parseMajorCurrencyToCents(customPendingDuesText) ?: autoPendingDuesCents
+
+    var selectedPhotoBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var isProcessingPhoto by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
+
+    val cleanCode = existingMemberIdInput.trim().removePrefix("#")
+    val isDuplicateId = remember(cleanCode, existingMembers) {
+        cleanCode.isNotEmpty() && existingMembers.any {
+            it.memberCode.trim().removePrefix("#").equals(cleanCode, ignoreCase = true)
+        }
+    }
+
+    val previewInitials = remember(fullName) {
+        fullName.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+    }
+
+    val canSubmit = !isProcessingPhoto &&
+        fullName.trim().length >= 2 &&
+        phone.trim().length >= 5 &&
+        !isDuplicateId &&
+        originalJoiningDateStr.isNotBlank() &&
+        customExpiryDateStr.isNotBlank()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = SurfaceCard,
+        title = {
+            Column {
+                Text(
+                    text = "${gymSettings?.gymName?.takeIf { it.isNotBlank() } ?: "EKTA 47 GYM"} • LEGACY REGISTRATION",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RoyalBlueAccent,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Add Existing Member",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextPrimary
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MemberPhotoPickerSection(
+                    existingPhotoUrl = null,
+                    selectedPhotoBytes = selectedPhotoBytes,
+                    removedExisting = false,
+                    initials = previewInitials,
+                    isProcessing = isProcessingPhoto,
+                    errorMessage = photoError,
+                    onProcessingChange = { isProcessingPhoto = it },
+                    onPhotoSelected = { bytes -> selectedPhotoBytes = bytes },
+                    onRemovePhoto = { selectedPhotoBytes = null },
+                    onValidationError = { photoError = it }
+                )
+
+                Text(
+                    text = "PERSONAL INFORMATION",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontWeight = FontWeight.Bold
+                )
+
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text("Full Name *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("add_existing_name_input")
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = existingMemberIdInput,
+                        onValueChange = { existingMemberIdInput = it },
+                        label = { Text("Existing Member ID (optional)") },
+                        placeholder = { Text("e.g. 105 or APX-042") },
+                        singleLine = true,
+                        isError = isDuplicateId,
+                        modifier = Modifier.weight(1f).testTag("add_existing_id_input")
+                    )
+                }
+                if (isDuplicateId) {
+                    Text(
+                        text = "Member ID #$cleanCode already exists. Choose a unique ID.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StatusExpiredText
+                    )
+                }
+
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("Mobile Number *") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("add_existing_phone_input")
+                )
+
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Email (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    label = { Text("Address (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Gender Selection
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "GENDER",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Male", "Female", "Other").forEach { g ->
+                            FilterChip(
+                                selected = selectedGender == g,
+                                onClick = { selectedGender = g },
+                                label = { Text(g, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = TurquoiseSoft,
+                                    selectedLabelColor = TurquoiseText
+                                )
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = BorderSubtle)
+
+                Text(
+                    text = "EXISTING MEMBERSHIP DETAILS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // Custom Historical Dates
+                ClickableDateField(
+                    label = "Original Joining Date * (Custom)",
+                    value = originalJoiningDateStr,
+                    placeholder = "Select when member originally joined",
+                    onClick = {
+                        showAndroidDatePicker(context, originalJoiningDateStr) { newDate ->
+                            originalJoiningDateStr = newDate
+                            if (previousStartDateStr.isBlank()) previousStartDateStr = newDate
+                        }
+                    }
+                )
+
+                // Current Membership Plan
+                Text(
+                    text = "MEMBERSHIP PLAN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontWeight = FontWeight.Bold
+                )
+                if (activePlans.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        activePlans.forEach { plan ->
+                            val isSelected = selectedPlan?.id == plan.id
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) TurquoiseSoft else SurfaceCanvas,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) TurquoisePrimary else BorderSubtle
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        selectedPlan = plan
+                                        selectedTier = plan.legacyTier
+                                        feeText = formatMajorAmountInput(plan.priceCents)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${plan.name} (${plan.durationDisplayLabel})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSelected) TurquoiseText else TextPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = formatMoneyCents(plan.priceCents, currency),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSelected) TurquoiseText else TextPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                ClickableDateField(
+                    label = "Previous Membership Start Date",
+                    value = previousStartDateStr,
+                    placeholder = "Select previous start date",
+                    onClick = {
+                        showAndroidDatePicker(context, previousStartDateStr) { newDate ->
+                            previousStartDateStr = newDate
+                        }
+                    }
+                )
+
+                ClickableDateField(
+                    label = "Current Membership Expiry Date * (Custom Past or Future)",
+                    value = customExpiryDateStr,
+                    placeholder = "Select actual expiry date",
+                    onClick = {
+                        showAndroidDatePicker(context, customExpiryDateStr) { newDate ->
+                            customExpiryDateStr = newDate
+                        }
+                    }
+                )
+
+                // Expiry calculation display
+                if (expiryDaysRemaining != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (expiryDaysRemaining < 0L) SurfaceCanvas else TurquoiseSoft,
+                        border = BorderStroke(
+                            1.dp,
+                            if (expiryDaysRemaining < 0L) StatusExpiredAccent else TurquoisePrimary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Expiry Timeline:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = if (expiryDaysRemaining < 0L)
+                                    "Expired ${-expiryDaysRemaining} days ago"
+                                else
+                                    "Active ($expiryDaysRemaining days remaining)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (expiryDaysRemaining < 0L) StatusExpiredText else StatusActiveText,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Membership Status selector (Active, Expired, On Hold)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "MEMBERSHIP STATUS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(MembershipStatus.ACTIVE, MembershipStatus.EXPIRED, MembershipStatus.ON_HOLD).forEach { st ->
+                            FilterChip(
+                                selected = currentStatus == st,
+                                onClick = { explicitStatus = st },
+                                label = { Text(st.label, style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = if (st == MembershipStatus.EXPIRED) SurfaceCanvas else TurquoiseSoft,
+                                    selectedLabelColor = if (st == MembershipStatus.EXPIRED) StatusExpiredText else TurquoiseText
+                                )
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = BorderSubtle)
+
+                Text(
+                    text = "FINANCIAL & DUES TRACKING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    fontWeight = FontWeight.Bold
+                )
+
+                OutlinedTextField(
+                    value = feeText,
+                    onValueChange = { feeText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Membership Fee ($currency)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = totalPaidText,
+                    onValueChange = { totalPaidText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Total Amount Paid So Far ($currency)") },
+                    placeholder = { Text("e.g. 2000") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("add_existing_paid_input")
+                )
+
+                // Calculated Pending Dues Badge
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (effectivePendingDueCents > 0L) SurfaceCanvas else TurquoiseSoft,
+                    border = BorderStroke(
+                        1.dp,
+                        if (effectivePendingDueCents > 0L) StatusExpiredAccent else TurquoisePrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Pending Dues:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (effectivePendingDueCents > 0L)
+                                formatMoneyCents(effectivePendingDueCents, currency)
+                            else
+                                "Nil (Fully Paid)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (effectivePendingDueCents > 0L) StatusExpiredText else StatusActiveText,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                ClickableDateField(
+                    label = "Last Payment Date (optional)",
+                    value = lastPaymentDateStr,
+                    placeholder = "Select last payment date",
+                    onClick = {
+                        showAndroidDatePicker(context, lastPaymentDateStr) { newDate ->
+                            lastPaymentDateStr = newDate
+                        }
+                    }
+                )
+
+                OutlinedTextField(
+                    value = paymentHistoryNotes,
+                    onValueChange = { paymentHistoryNotes = it },
+                    label = { Text("Payment History & Ledger Notes (optional)") },
+                    placeholder = { Text("e.g. Paid cash in legacy register page 14") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = locker,
+                        onValueChange = { locker = it },
+                        label = { Text("Locker (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = selectedTrainer,
+                        onValueChange = { selectedTrainer = it },
+                        label = { Text("Trainer (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.4f)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val planSnapshot = selectedPlan
+                    val tierFallback = planSnapshot?.legacyTier ?: selectedTier
+                    onConfirm(
+                        cleanCode,
+                        fullName,
+                        phone,
+                        email.ifBlank { null },
+                        address.ifBlank { null },
+                        selectedGender,
+                        originalJoiningDateStr,
+                        planSnapshot,
+                        tierFallback,
+                        previousStartDateStr.ifBlank { originalJoiningDateStr },
+                        customExpiryDateStr,
+                        currentStatus,
+                        parsedFeeCents,
+                        parsedTotalPaidCents,
+                        effectivePendingDueCents,
+                        lastPaymentDateStr.ifBlank { null },
+                        paymentHistoryNotes.ifBlank { null },
+                        locker.ifBlank { null },
+                        selectedTrainer.ifBlank { null },
+                        selectedPhotoBytes
+                    )
+                    onDismiss()
+                },
+                enabled = canSubmit,
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("add_existing_member_submit_button")
+            ) {
+                Text("Save Existing Member")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.height(48.dp)) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun AddMemberDialog(
+    existingMembers: List<GymMember>,
+    plans: List<MembershipPlan>,
+    gymSettings: GymSettings?,
+    paymentSettings: PaymentSettings?,
+    isAdmin: Boolean,
+    trainerNames: List<String>,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        memberCode: String,
+        fullName: String,
+        phone: String,
+        email: String?,
+        selectedPlan: MembershipPlan?,
+        fallbackTier: MembershipTier,
+        daysRemaining: Long,
+        chargedAmountCents: Long?,
+        discountCents: Long,
+        paymentMethod: PaymentMethod,
+        transactionRef: String,
+        notes: String,
+        lockerNumber: String?,
+        trainerName: String?,
+        autoRenew: Boolean,
+        photoBytes: ByteArray?
+    ) -> Unit
+) {
+    AddNewMemberDialog(
+        existingMembers = existingMembers,
+        plans = plans,
+        gymSettings = gymSettings,
+        paymentSettings = paymentSettings,
+        isAdmin = isAdmin,
+        trainerNames = trainerNames,
+        onDismiss = onDismiss,
+        onConfirm = { code, name, ph, em, plan, tier, days, chg, disc, method, ref, notes, lkr, trn, renew, photo, _, _, _, _, _, _, _, _ ->
+            onConfirm(code, name, ph, em, plan, tier, days, chg, disc, method, ref, notes, lkr, trn, renew, photo)
         }
     )
 }

@@ -60,9 +60,13 @@ fun attemptAutoSignIn(
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(googleIdOption)
         .build()
+    val targetContext = (context as? Activity) ?: context
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val response = kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                credentialManager.getCredential(targetContext, request)
+            }
+            val cred = response?.credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(

@@ -18,6 +18,8 @@ import com.example.model.NotificationSettings
 import com.example.model.PaymentMethod
 import com.example.model.PaymentSettings
 import com.example.model.StaffAccessRole
+import com.example.model.StaffAccount
+import com.example.model.StaffAccountStatus
 import com.example.model.TrainerProfile
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -37,6 +39,7 @@ import com.google.firebase.storage.storage
 import com.google.firebase.storage.storageMetadata
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -75,6 +78,10 @@ class ApexRepository(
             db.collection("users").document(uid)
                 .snapshots()
                 .map { snapshot ->
+                    FirestoreSyncTracker.recordSync(
+                        isFromCache = snapshot.metadata.isFromCache,
+                        hasPendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
                     if (snapshot.exists()) {
                         snapshot.toObject(
                             FacilityProfile::class.java,
@@ -97,15 +104,28 @@ class ApexRepository(
             db.collection("users").document(uid).collection("members")
                 .snapshots()
                 .map { snapshot ->
+                    FirestoreSyncTracker.recordSync(
+                        isFromCache = snapshot.metadata.isFromCache,
+                        hasPendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
                     snapshot.toObjects(
                         GymMember::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedWith(
+                    ).map { rawMember ->
+                        val dynDays = rawMember.effectiveDaysRemaining
+                        val dynStatus = rawMember.statusEnum.name
+                        if (dynDays != rawMember.daysRemaining || dynStatus != rawMember.status) {
+                            rawMember.copy(daysRemaining = dynDays, status = dynStatus)
+                        } else {
+                            rawMember
+                        }
+                    }.sortedWith(
                         compareBy<GymMember> {
                             when (it.statusEnum) {
                                 MembershipStatus.EXPIRED -> 0
                                 MembershipStatus.EXPIRING -> 1
-                                MembershipStatus.ACTIVE -> 2
+                                MembershipStatus.ON_HOLD -> 2
+                                MembershipStatus.ACTIVE -> 3
                             }
                         }.thenBy { it.fullName.lowercase() }
                     )
@@ -307,7 +327,15 @@ class ApexRepository(
                     val members = snapshot.toObjects(
                         GymMember::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    ).map { rawMember ->
+                        val dynDays = rawMember.effectiveDaysRemaining
+                        val dynStatus = rawMember.statusEnum.name
+                        if (dynDays != rawMember.daysRemaining || dynStatus != rawMember.status) {
+                            rawMember.copy(daysRemaining = dynDays, status = dynStatus)
+                        } else {
+                            rawMember
+                        }
+                    }
                     computeBillingMetrics(
                         members = members,
                         isFromCache = snapshot.metadata.isFromCache,
@@ -367,6 +395,12 @@ class ApexRepository(
                     outstandingOverdueCents += fee
                     overdueMemberCount += 1
                 }
+                MembershipStatus.ON_HOLD -> {
+                    if (member.pendingDueCents > 0L) {
+                        outstandingOverdueCents += member.pendingDueCents
+                        overdueMemberCount += 1
+                    }
+                }
             }
 
             if (member.autoRenew) {
@@ -424,45 +458,66 @@ class ApexRepository(
             check(uid == userId) { "Signed-in user changed." }
             val userDocRef = db.collection("users").document(uid)
             docPath = userDocRef.path
+            val currentUserEmail = auth.currentUser?.email?.trim().orEmpty()
+            val isRootAdmin = currentUserEmail.equals("bravoankur2005@gmail.com", ignoreCase = true)
+
             val existing = userDocRef.get().await()
             if (existing.exists()) {
                 val existingName = existing.getString("facilityName").orEmpty().ifBlank { "EKTA 47 GYM & FITNESS CENTRE" }
                 val existingMgr = existing.getString("managerName").orEmpty().ifBlank { "Facility Administrator" }
                 seedAdminSettingsAndPlansIfMissing(userDocRef, existingName, existingMgr)
-                if (initialRole != null) {
-                    val currentRole = existing.getString("activeRole")
-                    if (currentRole != initialRole.name) {
-                        userDocRef.update(
-                            mapOf(
-                                "activeRole" to initialRole.name,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
+                val currentRole = existing.getString("activeRole")
+                val allowedRole = when {
+                    isRootAdmin -> StaffAccessRole.ADMIN
+                    currentRole == StaffAccessRole.STAFF.name && initialRole == StaffAccessRole.ADMIN -> {
+                        Log.w("ApexRepository", "Prevented unauthorized escalation to ADMIN for STAFF user $uid")
+                        StaffAccessRole.STAFF
                     }
+                    else -> initialRole ?: StaffAccessRole.fromRaw(currentRole)
+                }
+                val updates = mutableMapOf<String, Any?>()
+                if (currentRole != allowedRole.name) {
+                    updates["activeRole"] = allowedRole.name
+                }
+                if (isRootAdmin) {
+                    updates["isApproved"] = true
+                    updates["status"] = StaffAccountStatus.APPROVED.name
+                } else if (!existing.contains("isApproved")) {
+                    updates["isApproved"] = (allowedRole == StaffAccessRole.ADMIN)
+                    updates["status"] = if (allowedRole == StaffAccessRole.ADMIN) StaffAccountStatus.APPROVED.name else StaffAccountStatus.PENDING.name
+                }
+                if (updates.isNotEmpty()) {
+                    updates["updatedAt"] = FieldValue.serverTimestamp()
+                    userDocRef.update(updates).await()
                 }
                 return Result.success(Unit)
             }
 
             val managerName = (managerDisplayName?.trim().orEmpty())
-                .ifBlank { "Facility Director" }
+                .ifBlank { if (isRootAdmin) "Gym Administrator" else "Staff Member" }
                 .take(60)
 
             val facilityName = (initialFacilityName?.trim().orEmpty())
                 .ifBlank { "EKTA 47 GYM" }
                 .take(80)
 
-            val roleToSet = initialRole ?: StaffAccessRole.ADMIN
+            val roleToSet = if (isRootAdmin) StaffAccessRole.ADMIN else (initialRole ?: StaffAccessRole.STAFF)
+            val isApproved = (roleToSet == StaffAccessRole.ADMIN || isRootAdmin)
+            val statusToSet = if (isApproved) StaffAccountStatus.APPROVED else StaffAccountStatus.PENDING
 
             val batch = db.batch()
             batch.set(
                 userDocRef,
                 mapOf(
                     "userId" to uid,
+                    "email" to currentUserEmail,
                     "facilityName" to facilityName,
                     "managerName" to managerName,
                     "seeded" to true,
                     "dailyCheckInTarget" to 180L,
                     "activeRole" to roleToSet.name,
+                    "status" to statusToSet.name,
+                    "isApproved" to isApproved,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -481,6 +536,7 @@ class ApexRepository(
                 seedNotifications = true,
                 seedPayments = true
             )
+            seedRevenueHistoryIntoBatch(batch, userDocRef)
 
             batch.commit().await()
             Result.success(Unit)
@@ -531,42 +587,61 @@ class ApexRepository(
                 }
             }
 
-            // 3. Delete all business records in batch
-            val batch = db.batch()
+            // 3. Delete all business records in batches of 300 (respecting Firestore 500 limit)
+            val allDocsToDelete = mutableListOf<DocumentReference>()
             for (doc in membersSnap.documents) {
                 val photoPath = doc.getString("profilePhotoPath")
                 deleteStoragePhotoSafely(photoPath, memberId = doc.id)
-                batch.delete(doc.reference)
+                allDocsToDelete.add(doc.reference)
             }
             for (doc in checkinsSnap.documents) {
-                batch.delete(doc.reference)
+                allDocsToDelete.add(doc.reference)
             }
             for (doc in trainersSnap.documents) {
-                batch.delete(doc.reference)
+                allDocsToDelete.add(doc.reference)
             }
             for (doc in txSnap.documents) {
-                batch.delete(doc.reference)
+                allDocsToDelete.add(doc.reference)
             }
             for (doc in revSnap.documents) {
-                batch.delete(doc.reference)
+                allDocsToDelete.add(doc.reference)
+            }
+
+            allDocsToDelete.chunked(300).forEach { chunk ->
+                val chunkBatch = db.batch()
+                chunk.forEach { docRef -> chunkBatch.delete(docRef) }
+                chunkBatch.commit().await()
             }
 
             // 4. Reset sequential Member ID back to startingMemberId in gym_settings
-            val gymSettingsRef = userDocRef.collection("gym_settings").document("default")
-            val settingsSnap = gymSettingsRef.get().await()
-            val startId = settingsSnap.getLong("startingMemberId") ?: 1728L
-            batch.update(gymSettingsRef, mapOf(
-                "nextMemberId" to startId,
-                "updatedAt" to FieldValue.serverTimestamp()
-            ))
+            try {
+                val gymSettingsRef = userDocRef.collection("gym_settings").document("default")
+                val settingsSnap = gymSettingsRef.get().await()
+                if (settingsSnap.exists()) {
+                    val startId = settingsSnap.getLong("startingMemberId") ?: 101L
+                    gymSettingsRef.update(
+                        mapOf(
+                            "nextMemberId" to startId,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } catch (e: Exception) {
+                Log.w("ApexRepository", "Non-fatal: could not reset gym_settings nextMemberId", e)
+            }
 
             // 5. Update user profile
-            batch.update(userDocRef, mapOf(
-                "seeded" to true,
-                "updatedAt" to FieldValue.serverTimestamp()
-            ))
+            try {
+                userDocRef.update(
+                    mapOf(
+                        "seeded" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (e: Exception) {
+                Log.w("ApexRepository", "Non-fatal: could not update user profile seeded status", e)
+            }
 
-            batch.commit().await()
             Result.success("Fresh gym reset complete. All old member, attendance, trainer, and revenue records have been cleared.")
         } catch (e: CancellationException) {
             throw e
@@ -591,6 +666,9 @@ class ApexRepository(
             val needPlans = plansSnap.isEmpty
             val needNotif = !notifSnap.exists()
             val needPay = !paySnap.exists()
+
+            seedRevenueHistoryIfEmpty(userDocRef)
+
             if (!needSettings && !needPlans && !needNotif && !needPay) return
 
             val batch = db.batch()
@@ -693,7 +771,7 @@ class ApexRepository(
     private fun gymSettingsPayload(settings: GymSettings, includeCreatedAt: Boolean): Map<String, Any> {
         val map = mutableMapOf<String, Any>(
             "gymName" to settings.gymName.trim().take(100).ifBlank { "EKTA 47 GYM & FITNESS CENTRE" },
-            "logoUrl" to settings.logoUrl.trim().take(1000),
+            "logoUrl" to settings.logoUrl.trim().take(120000),
             "logoPath" to settings.logoPath.trim().take(240),
             "adminName" to settings.adminName.trim().take(60).ifBlank { "Facility Administrator" },
             "contactPhone" to settings.contactPhone.trim().take(30),
@@ -710,6 +788,7 @@ class ApexRepository(
             "idCardShowLogo" to settings.idCardShowLogo,
             "idCardShowLocker" to settings.idCardShowLocker,
             "idCardShowCoach" to settings.idCardShowCoach,
+            "oneTimeRegistrationFeeCents" to settings.oneTimeRegistrationFeeCents.coerceIn(0L, 100000000L),
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (includeCreatedAt) {
@@ -749,6 +828,9 @@ class ApexRepository(
             "expiringTemplate" to settings.expiringTemplate.trim().take(500),
             "expiredTemplate" to settings.expiredTemplate.trim().take(500),
             "renewalTemplate" to settings.renewalTemplate.trim().take(500),
+            "expiry0Days" to settings.expiry0Days,
+            "expiryPost3Days" to settings.expiryPost3Days,
+            "aiPersonalizationEnabled" to settings.aiPersonalizationEnabled,
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (includeCreatedAt) {
@@ -766,7 +848,7 @@ class ApexRepository(
             "acceptUpi" to settings.acceptUpi,
             "acceptOnline" to settings.acceptOnline,
             "upiId" to settings.upiId.trim().take(120),
-            "upiQrCodeUrl" to settings.upiQrCodeUrl.trim().take(1000),
+            "upiQrCodeUrl" to settings.upiQrCodeUrl.trim().take(120000),
             "upiQrCodePath" to settings.upiQrCodePath.trim().take(240),
             "paymentInstructions" to settings.paymentInstructions.trim().take(400),
             "onlinePaymentEnabled" to settings.onlinePaymentEnabled,
@@ -819,10 +901,12 @@ class ApexRepository(
             }
             batch.update(userRef, profileUpdates)
             batch.commit().await()
+            FirestoreSyncTracker.recordOperationSuccess("Gym settings updated in cloud")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Save gym settings", e.message ?: "Failed")
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
@@ -836,16 +920,10 @@ class ApexRepository(
         var uploadedPath: String? = null
         return try {
             val uid = requireUserId()
-            require(imageBytes.isNotEmpty()) { "Logo image cannot be empty." }
-            val objectPath = "gym/$uid/branding/logo_${System.currentTimeMillis()}.jpg"
-            val storageRef = storage.reference.child(objectPath)
-            val metadata = storageMetadata {
-                contentType = "image/jpeg"
-                setCustomMetadata("ownerUid", uid)
-            }
-            storageRef.putBytes(imageBytes, metadata).await()
+            val compactDataUri = createCompactBase64DataUri(imageBytes, maxDim = 320, quality = 80)
+            val downloadUrl = compactDataUri
+            val objectPath = "firestore_base64"
             uploadedPath = objectPath
-            val downloadUrl = storageRef.downloadUrl.await().toString()
 
             val settingsRef = db.collection("users").document(uid).collection("gym_settings").document("default")
             docPath = settingsRef.path
@@ -893,6 +971,31 @@ class ApexRepository(
         }
     }
 
+    suspend fun markReminderSent(member: GymMember, stageKey: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/members/${member.id}"
+        return try {
+            val uid = requireUserId()
+            require(member.id.isNotBlank()) { "Member ID required." }
+            val docRef = db.collection("users").document(uid).collection("members").document(member.id)
+            docPath = docRef.path
+            val nowStr = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date())
+            docRef.update(
+                mapOf(
+                    "lastReminderStage" to stageKey,
+                    "lastReminderSentAt" to nowStr,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            FirestoreSyncTracker.recordOperationSuccess("Reminder logged for #${member.memberCode}")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun upsertMembershipPlan(
         existingPlan: MembershipPlan?,
         name: String,
@@ -927,13 +1030,16 @@ class ApexRepository(
             )
             if (isUpdate) {
                 docRef.update(membershipPlanPayload(plan, includeCreatedAt = false)).await()
+                FirestoreSyncTracker.recordOperationSuccess("Plan ${plan.name} updated in cloud")
             } else {
                 docRef.set(membershipPlanPayload(plan, includeCreatedAt = true)).await()
+                FirestoreSyncTracker.recordOperationSuccess("Plan ${plan.name} saved to cloud")
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Save plan", e.message ?: "Failed")
             handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
@@ -1063,16 +1169,10 @@ class ApexRepository(
         var uploadedPath: String? = null
         return try {
             val uid = requireUserId()
-            require(imageBytes.isNotEmpty()) { "QR image cannot be empty." }
-            val objectPath = "gym/$uid/payments/upi_qr_${System.currentTimeMillis()}.jpg"
-            val storageRef = storage.reference.child(objectPath)
-            val metadata = storageMetadata {
-                contentType = "image/jpeg"
-                setCustomMetadata("ownerUid", uid)
-            }
-            storageRef.putBytes(imageBytes, metadata).await()
+            val compactDataUri = createCompactBase64DataUri(imageBytes, maxDim = 400, quality = 85)
+            val downloadUrl = compactDataUri
+            val objectPath = "firestore_base64"
             uploadedPath = objectPath
-            val downloadUrl = storageRef.downloadUrl.await().toString()
 
             val docRef = db.collection("users").document(uid).collection("payment_settings").document("default")
             docPath = docRef.path
@@ -1126,6 +1226,11 @@ class ApexRepository(
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid)
             docPath = docRef.path
+            val snap = docRef.get().await()
+            val currentRole = snap.getString("activeRole")
+            if (currentRole == StaffAccessRole.STAFF.name && role == StaffAccessRole.ADMIN) {
+                return Result.failure(IllegalStateException("Staff members cannot self-promote to Administrator."))
+            }
             docRef.update(
                 mapOf(
                     "activeRole" to role.name,
@@ -1137,6 +1242,135 @@ class ApexRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStaffAccounts(adminUserId: String): Flow<List<StaffAccount>> = flow {
+        val uid = requireUserId()
+        val path = "users/$adminUserId/staff_accounts"
+        emitAll(
+            db.collection("users").document(adminUserId).collection("staff_accounts")
+                .snapshots()
+                .map { snapshot ->
+                    FirestoreSyncTracker.recordSync(
+                        isFromCache = snapshot.metadata.isFromCache,
+                        hasPendingWrites = snapshot.metadata.hasPendingWrites()
+                    )
+                    snapshot.toObjects(
+                        StaffAccount::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.requestedAt?.toDate() ?: Date(0) }
+                }
+                .catch { error ->
+                    unwrapAndLog(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun registerStaffAccessRequest(
+        adminUserId: String,
+        staffUid: String,
+        staffName: String,
+        staffEmail: String,
+        staffPhone: String,
+        role: StaffAccessRole = StaffAccessRole.STAFF
+    ): Result<Unit> {
+        return try {
+            val docRef = db.collection("users").document(adminUserId)
+                .collection("staff_accounts").document(staffUid)
+            docRef.set(
+                mapOf(
+                    "uid" to staffUid,
+                    "staffName" to staffName.trim().take(60),
+                    "email" to staffEmail.trim().take(120),
+                    "phone" to staffPhone.trim().take(24),
+                    "role" to role.name,
+                    "status" to StaffAccountStatus.PENDING.name,
+                    "isApproved" to false,
+                    "requestedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun preAuthorizeStaffEmail(
+        adminUserId: String,
+        email: String,
+        name: String,
+        role: StaffAccessRole
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            check(uid == adminUserId) { "Only the workspace Administrator can pre-authorize staff." }
+            val cleanEmail = email.trim().lowercase()
+            val docId = cleanEmail.replace("@", "_at_").replace(".", "_dot_")
+            val docRef = db.collection("users").document(adminUserId)
+                .collection("staff_accounts").document(docId)
+            docRef.set(
+                mapOf(
+                    "uid" to "",
+                    "staffName" to name.trim().take(60).ifBlank { "Staff Member" },
+                    "email" to cleanEmail,
+                    "phone" to "",
+                    "role" to role.name,
+                    "status" to StaffAccountStatus.APPROVED.name,
+                    "isApproved" to true,
+                    "requestedAt" to FieldValue.serverTimestamp(),
+                    "approvedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setStaffAccountLifecycle(
+        adminUserId: String,
+        staffAccountId: String,
+        staffUid: String,
+        status: StaffAccountStatus,
+        role: StaffAccessRole? = null
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            check(uid == adminUserId) { "Only the workspace Administrator can manage staff access." }
+            val batch = db.batch()
+            val staffDocRef = db.collection("users").document(adminUserId)
+                .collection("staff_accounts").document(staffAccountId)
+            val isApproved = (status == StaffAccountStatus.APPROVED)
+            val updates = mutableMapOf<String, Any?>(
+                "status" to status.name,
+                "isApproved" to isApproved
+            )
+            if (role != null) {
+                updates["role"] = role.name
+            }
+            if (isApproved) {
+                updates["approvedAt"] = FieldValue.serverTimestamp()
+            }
+            batch.update(staffDocRef, updates)
+
+            if (staffUid.isNotBlank()) {
+                val staffUserRef = db.collection("users").document(staffUid)
+                val userUpdates = mutableMapOf<String, Any?>(
+                    "status" to status.name,
+                    "isApproved" to isApproved,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (role != null) {
+                    userUpdates["activeRole"] = role.name
+                }
+                batch.update(staffUserRef, userUpdates)
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -1189,12 +1423,18 @@ class ApexRepository(
     ) {
         val historyCol = userDocRef.collection("revenue_history")
         val months = listOf(
-            listOf("2026-06", "Jun", 202606L, 48200L, 12800L, 28900L, 4L),
-            listOf("2026-07", "Jul", 202607L, 52600L, 10500L, 31400L, 4L),
-            listOf("2026-08", "Aug", 202608L, 55800L, 14900L, 33600L, 5L),
-            listOf("2026-09", "Sep", 202609L, 59400L, 9900L, 36200L, 5L),
-            listOf("2026-10", "Oct", 202610L, 61900L, 11800L, 38100L, 5L),
-            listOf("2026-11", "Nov", 202611L, 65400L, 14900L, 39700L, 5L)
+            listOf("2025-12", "Dec", 202512L, 41200L, 14500L, 23400L, 3L),
+            listOf("2026-01", "Jan", 202601L, 43800L, 13200L, 25100L, 3L),
+            listOf("2026-02", "Feb", 202602L, 45100L, 12100L, 26800L, 4L),
+            listOf("2026-03", "Mar", 202603L, 46900L, 11500L, 27500L, 4L),
+            listOf("2026-04", "Apr", 202604L, 47800L, 13100L, 28100L, 4L),
+            listOf("2026-05", "May", 202605L, 49200L, 12400L, 28900L, 4L),
+            listOf("2026-06", "Jun", 202606L, 51600L, 10500L, 30400L, 4L),
+            listOf("2026-07", "Jul", 202607L, 53800L, 11200L, 32100L, 5L),
+            listOf("2026-08", "Aug", 202608L, 56400L, 12800L, 33900L, 5L),
+            listOf("2026-09", "Sep", 202609L, 59900L, 9900L, 36200L, 5L),
+            listOf("2026-10", "Oct", 202610L, 62400L, 11800L, 38100L, 5L),
+            listOf("2026-11", "Nov", 202611L, 65800L, 14900L, 39700L, 5L)
         )
         months.forEach { row ->
             val key = row[0] as String
@@ -1330,10 +1570,12 @@ class ApexRepository(
             }
 
             batch.commit().await()
+            FirestoreSyncTracker.recordOperationSuccess("Check-in logged for #${member.memberCode} (${outcome.name})")
             Result.success(outcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Check-in", e.message ?: "Failed")
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
@@ -1434,12 +1676,72 @@ class ApexRepository(
                 )
             )
             batch.commit().await()
+            FirestoreSyncTracker.recordOperationSuccess("Member #${member.memberCode} renewed")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Renew member", e.message ?: "Failed")
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
+        }
+    }
+
+    private fun createCompactBase64DataUri(
+        imageBytes: ByteArray,
+        maxDim: Int = 240,
+        quality: Int = 75
+    ): String {
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) {
+                val safeChunk = imageBytes.take(45000).toByteArray()
+                val b64 = android.util.Base64.encodeToString(safeChunk, android.util.Base64.NO_WRAP)
+                return "data:image/jpeg;base64,$b64"
+            }
+
+            var inSample = 1
+            while (w / (inSample * 2) >= maxDim && h / (inSample * 2) >= maxDim) {
+                inSample *= 2
+            }
+
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = inSample
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            }
+            val sampled = android.graphics.BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, decodeOpts)
+                ?: run {
+                    val safeChunk = imageBytes.take(45000).toByteArray()
+                    val b64 = android.util.Base64.encodeToString(safeChunk, android.util.Base64.NO_WRAP)
+                    return "data:image/jpeg;base64,$b64"
+                }
+
+            val maxSide = kotlin.math.max(sampled.width, sampled.height)
+            val scaled = if (maxSide > maxDim) {
+                val ratio = maxDim.toFloat() / maxSide.toFloat()
+                android.graphics.Bitmap.createScaledBitmap(
+                    sampled,
+                    (sampled.width * ratio).toInt().coerceAtLeast(1),
+                    (sampled.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                ).also { if (it !== sampled) sampled.recycle() }
+            } else {
+                sampled
+            }
+
+            val out = java.io.ByteArrayOutputStream()
+            scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+            val compactBytes = out.toByteArray()
+            scaled.recycle()
+            val b64 = android.util.Base64.encodeToString(compactBytes, android.util.Base64.NO_WRAP)
+            "data:image/jpeg;base64,$b64"
+        } catch (_: Throwable) {
+            val safeChunk = imageBytes.take(45000).toByteArray()
+            val b64 = android.util.Base64.encodeToString(safeChunk, android.util.Base64.NO_WRAP)
+            "data:image/jpeg;base64,$b64"
         }
     }
 
@@ -1448,15 +1750,8 @@ class ApexRepository(
         memberId: String,
         imageBytes: ByteArray
     ): Pair<String, String> {
-        val objectPath = "members/$memberId/profile/avatar_${System.currentTimeMillis()}.jpg"
-        val storageRef = storage.reference.child(objectPath)
-        val metadata = storageMetadata {
-            contentType = "image/jpeg"
-            setCustomMetadata("ownerUid", uid)
-        }
-        storageRef.putBytes(imageBytes, metadata).await()
-        val downloadUrl = storageRef.downloadUrl.await().toString()
-        return downloadUrl to objectPath
+        val compactDataUri = createCompactBase64DataUri(imageBytes, maxDim = 240, quality = 75)
+        return compactDataUri to "firestore_base64"
     }
 
     private suspend fun deleteStoragePhotoSafely(
@@ -1464,18 +1759,17 @@ class ApexRepository(
         memberId: String? = null,
         keepPath: String? = null
     ) {
+        if (storagePath.isNullOrBlank() || storagePath == "firestore_base64" || storagePath.startsWith("data:")) {
+            return
+        }
         val cleanKeep = keepPath?.trimStart('/')
-        if (!storagePath.isNullOrBlank() && storagePath.trimStart('/') != cleanKeep) {
+        if (storagePath.trimStart('/') != cleanKeep) {
             try {
                 storage.reference.child(storagePath.trimStart('/')).delete().await()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                if (e is StorageException && (e.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND || e.httpResultCode == 404)) {
-                    // Object does not exist at location: already removed or never uploaded, safe to ignore
-                } else {
-                    Log.d("ApexRepository", "Storage photo deletion note: ${e.message}")
-                }
+            } catch (_: Throwable) {
+                // Ignore storage deletion errors
             }
         }
         if (!memberId.isNullOrBlank()) {
@@ -1484,20 +1778,20 @@ class ApexRepository(
                 val listing = folderRef.listAll().await()
                 listing.items.forEach { item ->
                     val itemPath = item.path.trimStart('/')
-                    if (itemPath != cleanKeep && itemPath != storagePath?.trimStart('/')) {
+                    if (itemPath != cleanKeep && itemPath != storagePath.trimStart('/')) {
                         try {
                             item.delete().await()
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (_: Exception) {
+                        } catch (_: Throwable) {
                             // Ignore individual item deletion error
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // Folder does not exist at location or listing not available: safe to ignore
+            } catch (_: Throwable) {
+                // Folder does not exist or listing not available: safe to ignore
             }
         }
     }
@@ -1518,16 +1812,24 @@ class ApexRepository(
         lockerNumber: String?,
         trainerName: String?,
         autoRenew: Boolean,
-        photoBytes: ByteArray? = null
+        photoBytes: ByteArray? = null,
+        address: String? = null,
+        gender: String? = null,
+        startDateFormatted: String? = null,
+        expiryDateFormatted: String? = null,
+        amountPaidCents: Long? = null,
+        pendingDueCents: Long? = null,
+        paymentDateFormatted: String? = null,
+        registrationFeeCents: Long = 20000L
     ): Result<Unit> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/members"
         var uploadedPhotoPath: String? = null
         return try {
             val uid = requireUserId()
-            val cleanCode = memberCode.trim().uppercase(Locale.US).removePrefix("#").take(20)
+            val cleanCode = memberCode.trim().uppercase(Locale.US).removePrefix("#").take(30)
             val cleanName = fullName.trim().take(60)
             val cleanPhone = phone.trim().take(24)
-            require(cleanCode.length >= 3) { "Member code must be at least 3 characters." }
+            require(cleanCode.isNotEmpty()) { "Member code must not be empty." }
             require(cleanName.length >= 2) { "Full name must be at least 2 characters." }
             require(cleanPhone.length >= 5) { "Phone number must be at least 5 characters." }
 
@@ -1540,7 +1842,7 @@ class ApexRepository(
                 return Result.failure(IllegalArgumentException("Member ID #$cleanCode already exists. Choose a unique ID."))
             }
 
-            val boundedDays = daysRemaining.coerceIn(-365L, 3650L)
+            val boundedDays = daysRemaining.coerceIn(-3650L, 3650L)
             val status = when {
                 boundedDays < 0L -> MembershipStatus.EXPIRED
                 boundedDays <= 7L -> MembershipStatus.EXPIRING
@@ -1560,6 +1862,32 @@ class ApexRepository(
             val finalChargedCents = (chargedAmountCents ?: (baseFeeCents - discountCents))
                 .coerceIn(0L, 100000000L)
 
+            val regFeeCents = registrationFeeCents.coerceIn(0L, 100000000L)
+            val totalPayableCents = (baseFeeCents + regFeeCents).coerceIn(0L, 100000000L)
+            val finalAmountPaid = (amountPaidCents ?: (if (chargedAmountCents != null) chargedAmountCents + regFeeCents else totalPayableCents))
+                .coerceIn(0L, 100000000L)
+            val finalRemainingBalance = (pendingDueCents ?: (totalPayableCents - finalAmountPaid).coerceAtLeast(0L))
+                .coerceIn(0L, 100000000L)
+
+            // Financial allocation between registration fee and membership fee
+            val (regPaid, regStatus, membershipPaid) = when {
+                finalAmountPaid >= regFeeCents -> {
+                    Triple(regFeeCents, "PAID", finalAmountPaid - regFeeCents)
+                }
+                finalAmountPaid > 0L -> {
+                    Triple(finalAmountPaid, "PARTIAL", 0L)
+                }
+                else -> {
+                    Triple(0L, "UNPAID", 0L)
+                }
+            }
+
+            val (defaultStartStr, defaultExpiryStr) = buildFormattedDateRange(boundedDays.coerceAtLeast(1L))
+            val effectiveStartStr = startDateFormatted?.takeIf { it.isNotBlank() } ?: defaultStartStr
+            val effectiveExpiryStr = expiryDateFormatted?.takeIf { it.isNotBlank() } ?: defaultExpiryStr
+            val effectivePaymentDate = paymentDateFormatted?.takeIf { it.isNotBlank() } ?: effectiveStartStr
+            val regPaymentDate = if (regPaid > 0L) effectivePaymentDate else null
+
             val docRef = membersCol.document()
             docPath = docRef.path
 
@@ -1574,17 +1902,36 @@ class ApexRepository(
                 "fullName" to cleanName,
                 "phone" to cleanPhone,
                 "email" to email?.trim()?.take(120)?.ifBlank { null },
+                "address" to address?.trim()?.take(240)?.ifBlank { null },
+                "gender" to gender?.trim()?.take(30)?.ifBlank { null },
+                "joiningDateFormatted" to effectiveStartStr,
+                "startDateStr" to effectiveStartStr,
+                "expiryDateStr" to effectiveExpiryStr,
+                "lastPaymentDate" to effectivePaymentDate,
+                "amountPaidCents" to finalAmountPaid,
+                "pendingDueCents" to finalRemainingBalance,
+                "registrationFeeCents" to regFeeCents,
+                "registrationFeePaidCents" to regPaid,
+                "registrationFeePaymentDate" to regPaymentDate,
+                "registrationFeeStatus" to regStatus,
+                "membershipFeeCents" to baseFeeCents,
+                "totalAmountPayableCents" to totalPayableCents,
+                "totalAmountPaidCents" to finalAmountPaid,
+                "remainingBalanceCents" to finalRemainingBalance,
+                "whatsappReminderConsent" to true,
+                "isExistingMember" to false,
                 "tier" to resolvedTier.name,
                 "planId" to resolvedPlanId,
                 "planName" to resolvedPlanName,
                 "durationMonths" to resolvedMonths,
                 "status" to status.name,
                 "daysRemaining" to boundedDays,
-                "monthlyFeeCents" to finalChargedCents,
+                "monthlyFeeCents" to baseFeeCents,
                 "lockerNumber" to lockerNumber?.trim()?.take(16)?.ifBlank { null },
                 "trainerName" to trainerName?.trim()?.take(60)?.ifBlank { null },
                 "profilePhotoUrl" to uploadedPhoto?.first,
                 "profilePhotoPath" to uploadedPhoto?.second,
+                "notes" to notes.trim().take(500).ifBlank { null },
                 "accessEnabled" to (status != MembershipStatus.EXPIRED),
                 "autoRenew" to autoRenew,
                 "totalCheckIns" to 0L,
@@ -1592,7 +1939,6 @@ class ApexRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
 
-            val (startDateStr, expiryDateStr) = buildFormattedDateRange(boundedDays.coerceAtLeast(1L))
             val txRef = userRef.collection("membership_transactions").document()
 
             val batch = db.batch()
@@ -1609,41 +1955,256 @@ class ApexRepository(
                     "durationDays" to boundedDays.coerceIn(1L, 3650L),
                     "baseFeeCents" to baseFeeCents,
                     "discountCents" to (baseFeeCents - finalChargedCents).coerceIn(-100000000L, 100000000L),
-                    "chargedAmountCents" to finalChargedCents,
+                    "chargedAmountCents" to finalAmountPaid,
+                    "registrationFeeCents" to regPaid,
+                    "membershipFeeCents" to membershipPaid,
                     "paymentMethod" to paymentMethod.name,
                     "transactionRef" to transactionRef.trim().take(120),
                     "transactionType" to "NEW_MEMBERSHIP",
-                    "startDateFormatted" to startDateStr,
-                    "expiryDateFormatted" to expiryDateStr,
-                    "notes" to notes.trim().take(240),
+                    "startDateFormatted" to effectiveStartStr,
+                    "expiryDateFormatted" to effectiveExpiryStr,
+                    "notes" to (if (finalRemainingBalance > 0L) "${notes.trim()} (Reg Fee: ₹${regPaid / 100}, Balance: ₹${finalRemainingBalance / 100})".trim().take(240) else "${notes.trim()} (Reg Fee: ₹${regPaid / 100})".trim().take(240)),
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
 
-            // Advance sequential nextMemberId cleanly in gym_settings if present
+            batch.commit().await()
+
+            // Advance sequential nextMemberId cleanly in gym_settings safely after member write succeeds
             val parsedNumericCode = cleanCode.filter { it.isDigit() }.toLongOrNull()
             if (parsedNumericCode != null) {
-                val settingsRef = userRef.collection("gym_settings").document("default")
-                val settingsSnap = settingsRef.get().await()
-                if (settingsSnap.exists()) {
-                    val currentNext = settingsSnap.getLong("nextMemberId") ?: 1728L
-                    if (parsedNumericCode >= currentNext) {
-                        batch.update(
-                            settingsRef,
-                            mapOf(
-                                "nextMemberId" to (parsedNumericCode + 1L).coerceAtMost(99999999L),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
+                try {
+                    val settingsRef = userRef.collection("gym_settings").document("default")
+                    val settingsSnap = settingsRef.get().await()
+                    if (settingsSnap.exists()) {
+                        val currentNext = settingsSnap.getLong("nextMemberId") ?: 101L
+                        if (parsedNumericCode >= currentNext) {
+                            settingsRef.update(
+                                mapOf(
+                                    "nextMemberId" to (parsedNumericCode + 1L).coerceAtMost(99999999L),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
                     }
+                } catch (e: Exception) {
+                    Log.w("ApexRepository", "Non-fatal: could not advance sequential nextMemberId in settings", e)
                 }
             }
 
-            batch.commit().await()
+            FirestoreSyncTracker.recordOperationSuccess("Member #$cleanCode registered")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Register member", e.message ?: "Failed")
+            deleteStoragePhotoSafely(uploadedPhotoPath)
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addExistingMember(
+        memberCode: String,
+        fullName: String,
+        phone: String,
+        email: String?,
+        address: String?,
+        gender: String?,
+        originalJoiningDateStr: String,
+        selectedPlan: MembershipPlan?,
+        fallbackTier: MembershipTier,
+        previousStartDateStr: String,
+        customExpiryDateStr: String,
+        membershipStatus: MembershipStatus,
+        membershipFeeCents: Long,
+        totalPaidCents: Long,
+        pendingDueCents: Long,
+        lastPaymentDateStr: String?,
+        paymentHistoryNotes: String?,
+        lockerNumber: String? = null,
+        trainerName: String? = null,
+        photoBytes: ByteArray? = null
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/members"
+        var uploadedPhotoPath: String? = null
+        return try {
+            val uid = requireUserId()
+            val userRef = db.collection("users").document(uid)
+            val membersCol = userRef.collection("members")
+
+            val cleanCode = if (memberCode.trim().isNotEmpty()) {
+                memberCode.trim().uppercase(Locale.US).removePrefix("#").take(30)
+            } else {
+                val existingSnap = membersCol.get().await()
+                val existingCodes = existingSnap.documents.mapNotNull { it.getString("memberCode") }
+                val maxExisting = existingCodes.mapNotNull { it.filter { ch -> ch.isDigit() }.toLongOrNull() }.maxOrNull() ?: 1727L
+                (maxExisting + 1L).toString()
+            }
+            val cleanName = fullName.trim().take(60)
+            val cleanPhone = phone.trim().take(24)
+            require(cleanCode.isNotEmpty()) { "Member code must not be empty." }
+            require(cleanName.length >= 2) { "Full name must be at least 2 characters." }
+            require(cleanPhone.length >= 5) { "Phone number must be at least 5 characters." }
+
+            val dupCheck = membersCol.whereEqualTo("memberCode", cleanCode).limit(1).get().await()
+            if (!dupCheck.isEmpty) {
+                return Result.failure(IllegalArgumentException("Member ID #$cleanCode already exists. Choose a unique ID."))
+            }
+
+            val sdf = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+            val expDate = try {
+                sdf.parse(customExpiryDateStr)
+            } catch (_: Exception) {
+                null
+            }
+            val todayCal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val daysDiff = if (expDate != null) {
+                val expCal = Calendar.getInstance().apply {
+                    time = expDate
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }
+                (expCal.timeInMillis - todayCal.timeInMillis) / (1000L * 60L * 60L * 24L)
+            } else {
+                30L
+            }
+            val boundedDays = daysDiff.coerceIn(-3650L, 3650L)
+
+            val resolvedStatus = when {
+                membershipStatus == MembershipStatus.ON_HOLD -> MembershipStatus.ON_HOLD
+                boundedDays < 0L -> MembershipStatus.EXPIRED
+                membershipStatus == MembershipStatus.EXPIRED -> MembershipStatus.EXPIRED
+                boundedDays <= 7L -> MembershipStatus.EXPIRING
+                membershipStatus == MembershipStatus.EXPIRING -> MembershipStatus.EXPIRING
+                else -> MembershipStatus.ACTIVE
+            }
+
+            val resolvedTier = selectedPlan?.legacyTier ?: fallbackTier
+            val resolvedPlanId = selectedPlan?.id.orEmpty()
+            val resolvedPlanName = (selectedPlan?.name?.takeIf { it.isNotBlank() } ?: resolvedTier.planTitle).take(80)
+            val resolvedMonths = (selectedPlan?.durationMonths ?: when (resolvedTier) {
+                MembershipTier.BLACK_CARD -> 12L
+                MembershipTier.PERFORMANCE -> 6L
+                MembershipTier.FOUNDATION -> 3L
+            }).coerceIn(0L, 60L)
+
+            val docRef = membersCol.document()
+            docPath = docRef.path
+
+            val uploadedPhoto = if (photoBytes != null && photoBytes.isNotEmpty()) {
+                val (url, path) = uploadMemberPhotoBytes(uid, docRef.id, photoBytes)
+                uploadedPhotoPath = path
+                url to path
+            } else null
+
+            val payload = mutableMapOf<String, Any?>(
+                "memberCode" to cleanCode,
+                "fullName" to cleanName,
+                "phone" to cleanPhone,
+                "email" to email?.trim()?.take(120)?.ifBlank { null },
+                "address" to address?.trim()?.take(240)?.ifBlank { null },
+                "gender" to gender?.trim()?.take(30)?.ifBlank { null },
+                "joiningDateFormatted" to originalJoiningDateStr.trim().take(40),
+                "startDateStr" to previousStartDateStr.trim().take(40),
+                "expiryDateStr" to customExpiryDateStr.trim().take(40),
+                "lastPaymentDate" to lastPaymentDateStr?.trim()?.take(40)?.ifBlank { null },
+                "amountPaidCents" to totalPaidCents.coerceIn(0L, 100000000L),
+                "pendingDueCents" to pendingDueCents.coerceIn(0L, 100000000L),
+                "registrationFeeCents" to 0L,
+                "registrationFeePaidCents" to 0L,
+                "registrationFeePaymentDate" to null,
+                "registrationFeeStatus" to "EXEMPT",
+                "membershipFeeCents" to membershipFeeCents.coerceIn(0L, 100000000L),
+                "totalAmountPayableCents" to membershipFeeCents.coerceIn(0L, 100000000L),
+                "totalAmountPaidCents" to totalPaidCents.coerceIn(0L, 100000000L),
+                "remainingBalanceCents" to pendingDueCents.coerceIn(0L, 100000000L),
+                "whatsappReminderConsent" to true,
+                "isExistingMember" to true,
+                "notes" to paymentHistoryNotes?.trim()?.take(500)?.ifBlank { null },
+                "tier" to resolvedTier.name,
+                "planId" to resolvedPlanId,
+                "planName" to resolvedPlanName,
+                "durationMonths" to resolvedMonths,
+                "status" to resolvedStatus.name,
+                "daysRemaining" to boundedDays,
+                "monthlyFeeCents" to membershipFeeCents.coerceIn(0L, 100000000L),
+                "lockerNumber" to lockerNumber?.trim()?.take(16)?.ifBlank { null },
+                "trainerName" to trainerName?.trim()?.take(60)?.ifBlank { null },
+                "profilePhotoUrl" to uploadedPhoto?.first,
+                "profilePhotoPath" to uploadedPhoto?.second,
+                "accessEnabled" to (resolvedStatus == MembershipStatus.ACTIVE || resolvedStatus == MembershipStatus.EXPIRING),
+                "autoRenew" to false,
+                "totalCheckIns" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            val batch = db.batch()
+            batch.set(docRef, payload)
+
+            if (totalPaidCents > 0L) {
+                val txRef = userRef.collection("membership_transactions").document()
+                batch.set(
+                    txRef,
+                    mapOf(
+                        "memberId" to docRef.id,
+                        "memberCode" to cleanCode,
+                        "memberName" to cleanName,
+                        "planId" to resolvedPlanId,
+                        "planName" to resolvedPlanName,
+                        "durationMonths" to resolvedMonths,
+                        "durationDays" to maxOf(0L, boundedDays).coerceIn(0L, 3650L),
+                        "baseFeeCents" to membershipFeeCents.coerceIn(0L, 100000000L),
+                        "discountCents" to 0L,
+                        "chargedAmountCents" to totalPaidCents.coerceIn(0L, 100000000L),
+                        "paymentMethod" to "CASH",
+                        "transactionRef" to "LEGACY_RECORD",
+                        "transactionType" to "EXISTING_MEMBER_RECORD",
+                        "startDateFormatted" to previousStartDateStr.trim().take(40),
+                        "expiryDateFormatted" to customExpiryDateStr.trim().take(40),
+                        "notes" to "Legacy member registration. Outstanding dues: ₹${pendingDueCents / 100}",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            batch.commit().await()
+
+            val parsedNumericCode = cleanCode.filter { it.isDigit() }.toLongOrNull()
+            if (parsedNumericCode != null) {
+                try {
+                    val settingsRef = userRef.collection("gym_settings").document("default")
+                    val settingsSnap = settingsRef.get().await()
+                    if (settingsSnap.exists()) {
+                        val currentNext = settingsSnap.getLong("nextMemberId") ?: 101L
+                        if (parsedNumericCode >= currentNext) {
+                            settingsRef.update(
+                                mapOf(
+                                    "nextMemberId" to (parsedNumericCode + 1L).coerceAtMost(99999999L),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("ApexRepository", "Non-fatal: could not advance sequential nextMemberId in settings", e)
+                }
+            }
+
+            FirestoreSyncTracker.recordOperationSuccess("Existing member #$cleanCode registered")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Register existing member", e.message ?: "Failed")
             deleteStoragePhotoSafely(uploadedPhotoPath)
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
@@ -1755,10 +2316,12 @@ class ApexRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             docRef.update(updatePayload).await()
+            FirestoreSyncTracker.recordOperationSuccess("Member #${member.memberCode} updated")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Update member", e.message ?: "Failed")
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
@@ -1817,10 +2380,12 @@ class ApexRepository(
             docPath = docRef.path
             docRef.delete().await()
             deleteStoragePhotoSafely(profilePhotoPath, memberId = memberId)
+            FirestoreSyncTracker.recordOperationSuccess("Member record removed from cloud")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Delete member", e.message ?: "Failed")
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
@@ -1902,11 +2467,32 @@ class ApexRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            FirestoreSyncTracker.recordOperationSuccess("Trainer $cleanName added to cloud")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Add trainer", e.message ?: "Failed")
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTrainer(trainerId: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/trainers/$trainerId"
+        return try {
+            val uid = requireUserId()
+            require(trainerId.isNotBlank()) { "Trainer ID required." }
+            val docRef = db.collection("users").document(uid).collection("trainers").document(trainerId)
+            docPath = docRef.path
+            docRef.delete().await()
+            FirestoreSyncTracker.recordOperationSuccess("Trainer deleted from cloud")
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreSyncTracker.recordOperationFailure("Delete trainer", e.message ?: "Failed")
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }

@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.media.parseCoilImageModel
 import com.example.model.CheckInLog
 import com.example.model.CheckInOutcome
 import com.example.model.GymMember
@@ -101,9 +102,13 @@ import com.example.model.GymSettings
 import com.example.model.MembershipStatus
 import com.example.model.MembershipTier
 import com.example.model.NotificationSettings
+import com.example.model.ReminderCandidate
+import com.example.model.ReminderStage
+import com.example.model.evaluateReminderCandidates
 import com.example.model.formatMoneyCents
 import com.example.model.formatWhatsAppReminderMessage
 import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.SurfaceCanvas
 import com.example.ui.theme.EktaNavy
 import com.example.ui.theme.InputBorder
 import com.example.ui.theme.PhoneBg
@@ -174,10 +179,7 @@ fun EktaBrandMark(
         }
         if (!customLogoUrl.isNullOrBlank()) {
             SubcomposeAsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(customLogoUrl)
-                    .crossfade(true)
-                    .build(),
+                model = parseCoilImageModel(context, customLogoUrl),
                 contentDescription = "${ActiveGymBranding.gymName} Logo",
                 contentScale = ContentScale.Fit,
                 loading = { fallbackLogo() },
@@ -192,7 +194,7 @@ fun EktaBrandMark(
 
 /**
  * Circular member avatar rendering either local preview bytes, remote Firebase Storage photo URL via Coil,
- * or a clean default profile placeholder.
+ * Base64 Data URI from Firestore, or a clean default profile placeholder.
  */
 @Composable
 fun MemberPhotoAvatar(
@@ -209,10 +211,7 @@ fun MemberPhotoAvatar(
     val context = LocalContext.current
     val imageModel: Any? = when {
         localPhotoBytes != null -> localPhotoBytes
-        !photoUrl.isNullOrBlank() -> ImageRequest.Builder(context)
-            .data(photoUrl)
-            .crossfade(true)
-            .build()
+        !photoUrl.isNullOrBlank() -> parseCoilImageModel(context, photoUrl)
         else -> null
     }
 
@@ -276,6 +275,7 @@ fun EktaTopBar(
     archiveModeActive: Boolean = false,
     syncState: CloudSyncState = CloudSyncState.SYNCED,
     lastSyncText: String = "",
+    lastSyncTime: String = "",
     onOpenDrawer: () -> Unit,
     onAlertsClick: () -> Unit,
     onToggleArchiveMode: () -> Unit = {},
@@ -352,32 +352,59 @@ fun EktaTopBar(
                                 .clip(CircleShape)
                                 .background(dotColor)
                         )
+                        if (lastSyncTime.isNotBlank()) {
+                            Text(
+                                text = "• Last Synced: $lastSyncTime",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFBBF7D0),
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        val msg = if (lastSyncText.isNotBlank()) lastSyncText else syncState.label
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    },
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.White.copy(alpha = 0.18f),
                     modifier = Modifier
-                        .size(38.dp)
+                        .padding(end = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val msg = if (lastSyncText.isNotBlank()) lastSyncText else syncState.label
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
                         .testTag("header_sync_status_button")
                 ) {
-                    val (icon, tint) = when (syncState) {
-                        CloudSyncState.SYNCED -> Icons.Rounded.CloudDone to Color(0xFF86EFAC)
-                        CloudSyncState.SYNCING -> Icons.Rounded.Sync to Color(0xFFFEF08A)
-                        CloudSyncState.OFFLINE -> Icons.Rounded.CloudOff to Color(0xFFFDBA74)
-                        CloudSyncState.FAILED -> Icons.Rounded.CloudOff to Color(0xFFFCA5A5)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val (icon, tint) = when (syncState) {
+                            CloudSyncState.SYNCED -> Icons.Rounded.CloudDone to Color(0xFF86EFAC)
+                            CloudSyncState.SYNCING -> Icons.Rounded.Sync to Color(0xFFFEF08A)
+                            CloudSyncState.OFFLINE -> Icons.Rounded.CloudOff to Color(0xFFFDBA74)
+                            CloudSyncState.FAILED -> Icons.Rounded.CloudOff to Color(0xFFFCA5A5)
+                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = syncState.label,
+                            tint = tint,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        if (lastSyncTime.isNotBlank()) {
+                            Text(
+                                text = lastSyncTime,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = syncState.label,
-                        tint = tint,
-                        modifier = Modifier.size(19.dp)
-                    )
                 }
 
                 IconButton(
@@ -649,6 +676,7 @@ fun StatusPill(
         MembershipStatus.ACTIVE -> StatusActiveBg to StatusActiveText
         MembershipStatus.EXPIRING -> StatusExpiringBg to StatusExpiringText
         MembershipStatus.EXPIRED -> StatusExpiredBg to StatusExpiredText
+        MembershipStatus.ON_HOLD -> SurfaceSubtle to TextMuted
     }
     Box(
         modifier = modifier
@@ -1328,5 +1356,239 @@ fun launchSms(context: Context, phone: String, memberName: String) {
         context.startActivity(intent)
     } catch (_: Exception) {
         Toast.makeText(context, "Unable to open SMS app", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+fun AiRenewalAgentCard(
+    members: List<GymMember>,
+    gymSettings: GymSettings?,
+    notificationSettings: NotificationSettings?,
+    onSendReminder: (member: GymMember, stageKey: String, messageText: String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val candidates: List<ReminderCandidate> = remember(members, gymSettings, notificationSettings) {
+        evaluateReminderCandidates(members, gymSettings, notificationSettings)
+    }
+    var expandedCandidateId by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = SurfaceCard,
+        border = BorderStroke(1.dp, TurquoisePrimary),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(TurquoiseSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.Sync,
+                            contentDescription = "AI Agent",
+                            tint = TurquoiseText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "AI MEMBERSHIP RENEWAL AGENT",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TurquoiseText,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Automated Expiry Monitor (7d, 3d, 1d, 0d, +3d)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (candidates.isNotEmpty()) StatusExpiringBg else StatusActiveBg
+                ) {
+                    Text(
+                        text = if (candidates.isNotEmpty()) "${candidates.size} Pending" else "Up to date",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (candidates.isNotEmpty()) StatusExpiringText else StatusActiveText,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (candidates.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceSubtle,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = StatusActiveText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "All membership renewal reminders are currently up to date. The AI agent automatically monitors expiry dates and prepares WhatsApp alerts for 7d, 3d, 1d, 0d, and +3d stages without duplicate messaging.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary
+                        )
+                    }
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    candidates.take(5).forEach { candidate ->
+                        val member = candidate.member
+                        val isExpanded = expandedCandidateId == member.id
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SurfaceCanvas,
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${member.fullName} (${member.displayMemberId})",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${candidate.stage.label} • Expires ${member.expiryDateFormatted}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TurquoiseText
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = TurquoiseSoft
+                                    ) {
+                                        Text(
+                                            text = candidate.formattedFee,
+                                            style = TabularMetricStyle,
+                                            color = TurquoiseText,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isExpanded) "Hide AI Message ▲" else "Preview AI Message ▼",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RoyalBlueAccent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable {
+                                            expandedCandidateId = if (isExpanded) null else member.id
+                                        }
+                                    )
+                                    Button(
+                                        onClick = {
+                                            launchWhatsApp(
+                                                context = context,
+                                                phone = member.phone,
+                                                memberName = member.fullName,
+                                                customMessage = candidate.messageText,
+                                                whatsappEnabled = notificationSettings?.whatsappEnabled ?: true
+                                            )
+                                            onSendReminder(member, candidate.stageEventKey, candidate.messageText)
+                                        },
+                                        shape = RoundedCornerShape(6.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = WhatsAppBg),
+                                        modifier = Modifier
+                                            .height(34.dp)
+                                            .testTag("ai_send_whatsapp_${member.memberCode}")
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.Chat,
+                                            contentDescription = null,
+                                            tint = WhatsAppIcon,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            "Send WhatsApp",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = WhatsAppIcon,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                if (isExpanded) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = SurfaceSubtle,
+                                        border = BorderStroke(1.dp, BorderSubtle),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Text(
+                                                text = "AI Personalized Renewal Draft:",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextMuted,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = candidate.messageText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (candidates.size > 5) {
+                        Text(
+                            text = "+ ${candidates.size - 5} more members pending renewal reminders",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        )
+                    }
+                }
+            }
+        }
     }
 }

@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,10 +33,16 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.Dashboard
 import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.FitnessCenter
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.HowToReg
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -52,10 +60,15 @@ import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import android.widget.Toast
+import com.example.model.StaffAccountStatus
+import kotlinx.coroutines.tasks.await
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -104,6 +117,9 @@ import com.example.ui.ApexViewModel
 import com.example.ui.RosterFilter
 import com.example.ui.components.ActiveGymBranding
 import com.example.ui.components.AddMemberDialog
+import com.example.ui.components.AddNewMemberDialog
+import com.example.ui.components.AddExistingMemberDialog
+import com.example.ui.components.MemberRegistrationTypeDialog
 import com.example.ui.components.AddTrainerDialog
 import com.example.ui.components.EktaBrandMark
 import com.example.ui.components.EktaTopBar
@@ -126,10 +142,12 @@ import com.example.ui.theme.NavHighlightBg
 import com.example.ui.theme.RoyalBlueAccent
 import com.example.ui.theme.StatusExpiredAccent
 import com.example.ui.theme.StatusExpiredText
+import com.example.ui.theme.StatusExpiringText
 import com.example.ui.theme.SurfaceCanvas
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TopBarTurquoise
 import com.example.ui.theme.TurquoisePrimary
 import com.google.firebase.Firebase
@@ -169,7 +187,7 @@ private const val ROUTE_MEMBER_DETAIL = "member_detail/{memberId}"
 fun ApexAppRoot() {
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        delay(650L)
+        delay(400L)
         showSplash = false
     }
 
@@ -177,13 +195,18 @@ fun ApexAppRoot() {
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
-    if (showSplash) {
-        SplashScreen()
-    } else if (user == null) {
-        AuthScreen(onAuthSuccess = {})
-    } else {
-        key(user.uid) {
-            ApexAuthenticatedShell(user = user)
+    Crossfade(
+        targetState = Triple(showSplash, user != null, user?.uid),
+        label = "app_root_crossfade"
+    ) { (splash, loggedIn, _) ->
+        when {
+            splash -> SplashScreen()
+            !loggedIn || user == null -> AuthScreen(onAuthSuccess = {})
+            else -> {
+                key(user.uid) {
+                    ApexAuthenticatedShell(user = user)
+                }
+            }
         }
     }
 }
@@ -233,6 +256,8 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
     val gymContactDetails by viewModel.gymContactDetails.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val syncConnectionInfo by viewModel.syncConnectionInfo.collectAsStateWithLifecycle()
+    val staffAccountsState by viewModel.staffAccountsState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(viewModel) {
@@ -248,6 +273,9 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
 
     var showKeypadDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+    var showAddNewMemberDialog by remember { mutableStateOf(false) }
+    var showAddExistingMemberDialog by remember { mutableStateOf(false) }
+    var showRegistrationChooserDialog by remember { mutableStateOf(false) }
     var showAddTrainerDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var renewTargetMember by remember { mutableStateOf<GymMember?>(null) }
@@ -263,7 +291,9 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
     val notificationSettings = (notificationSettingsState as? UiState.Success)?.data ?: NotificationSettings()
     val paymentSettings = (paymentSettingsState as? UiState.Success)?.data ?: PaymentSettings()
     val transactions = (transactionsState as? UiState.Success)?.data.orEmpty()
+    val staffAccounts = (staffAccountsState as? UiState.Success)?.data.orEmpty()
     val isAdmin = (facilityProfile?.roleEnum ?: StaffAccessRole.ADMIN) == StaffAccessRole.ADMIN
+    val isRootAdmin = user.email.equals("bravoankur2005@gmail.com", ignoreCase = true)
 
     val facilityName = gymSettings.gymName.takeIf { it.isNotBlank() }
         ?: normalizeFacilityName(facilityProfile?.facilityName)
@@ -276,6 +306,23 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
 
     val alertCount = remember(members) {
         members.count { it.statusEnum != MembershipStatus.ACTIVE || !it.accessEnabled }
+    }
+
+    if (!user.isEmailVerified && !isRootAdmin) {
+        EmailVerificationRequiredScreen(
+            user = user,
+            onSignOut = { Firebase.auth.signOut() }
+        )
+        return
+    }
+
+    if (facilityProfile != null && !facilityProfile.isAccessPermitted && !isRootAdmin) {
+        StaffPendingReviewScreen(
+            facilityProfile = facilityProfile,
+            user = user,
+            onSignOut = { Firebase.auth.signOut() }
+        )
+        return
     }
 
     val navigateTopLevel: (String) -> Unit = { route ->
@@ -409,7 +456,7 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                     selected = false,
                     onClick = {
                         scope.launch { drawerState.close() }
-                        signOutUser(credentialManager, scope)
+                        Firebase.auth.signOut()
                     },
                     icon = {
                         Icon(
@@ -453,7 +500,8 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                             showMembersActions = activeTab == TopTab.MEMBERS,
                             archiveModeActive = rosterFilter == RosterFilter.BLOCKED || rosterFilter == RosterFilter.EXPIRED,
                             syncState = cloudSyncState,
-                            lastSyncText = viewModel.getFormattedLastSync(),
+                            lastSyncText = syncConnectionInfo.fullDetailText,
+                            lastSyncTime = syncConnectionInfo.shortTime,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onAlertsClick = { navigateTopLevel(TopTab.DASHBOARD.route) },
                             onToggleArchiveMode = {
@@ -509,7 +557,7 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                         val isMembers = activeTab == TopTab.MEMBERS
                         ExtendedFloatingActionButton(
                             onClick = {
-                                if (isMembers) showAddMemberDialog = true
+                                if (isMembers) showRegistrationChooserDialog = true
                                 else showKeypadDialog = true
                             },
                             containerColor = RoyalBlueAccent,
@@ -596,28 +644,28 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                             .weight(if (isWideScreen && !isDetailRoute) 5f else 1f)
                             .fillMaxHeight()
                     ) {
-                        when (val state = membersState) {
-                            is UiState.Loading -> {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(color = TurquoisePrimary)
-                                }
-                            }
-                            is UiState.Error -> {
-                                Box(modifier = Modifier.padding(16.dp)) {
-                                    ErrorBanner(message = state.message)
-                                }
-                            }
-                            is UiState.Success -> {
-                                NavHost(
-                                    navController = navController,
-                                    startDestination = TopTab.MEMBERS.route
-                                ) {
-                                    composable(TopTab.MEMBERS.route) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = TopTab.MEMBERS.route
+                        ) {
+                            composable(TopTab.MEMBERS.route) {
+                                when (val state = membersState) {
+                                    is UiState.Loading -> {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(color = TurquoisePrimary)
+                                        }
+                                    }
+                                    is UiState.Error -> {
+                                        Box(modifier = Modifier.padding(16.dp)) {
+                                            ErrorBanner(message = state.message)
+                                        }
+                                    }
+                                    is UiState.Success -> {
                                         RosterScreen(
-                                            members = members,
+                                            members = state.data,
                                             gymSettings = gymSettings,
                                             notificationSettings = notificationSettings,
                                             searchQuery = searchQuery,
@@ -630,7 +678,9 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                                             onFilterChange = viewModel::updateRosterFilter,
                                             onSortChange = viewModel::updateRosterSortOrder,
                                             onPlanChange = viewModel::updatePlanFilter,
-                                            onAddMember = { showAddMemberDialog = true },
+                                            onAddMember = { showRegistrationChooserDialog = true },
+                                            onAddNewMember = { showAddNewMemberDialog = true },
+                                            onAddExistingMember = { showAddExistingMemberDialog = true },
                                             onCheckIn = viewModel::checkInMember,
                                             onRenew = { renewTargetMember = it },
                                             onToggleBlock = { member ->
@@ -640,6 +690,8 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                                             onMemberClick = openMemberDetail
                                         )
                                     }
+                                }
+                            }
                                     composable(TopTab.DASHBOARD.route) {
                                         DashboardScreen(
                                             members = members,
@@ -648,6 +700,7 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                                             gymSettings = gymSettings,
                                             notificationSettings = notificationSettings,
                                             selectedGate = selectedGate,
+                                            isAdmin = isAdmin,
                                             onSelectGate = viewModel::selectGate,
                                             onOpenFilteredMembers = { filter ->
                                                 viewModel.updateRosterFilter(filter)
@@ -657,6 +710,10 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                                             onRenewMember = { renewTargetMember = it },
                                             onSyncCurrentMonth = { metrics ->
                                                 viewModel.syncCurrentMonthRevenue(members, metrics)
+                                            },
+                                            revenueHistoryState = revenueHistoryState,
+                                            onSendReminder = { member, stageKey, _ ->
+                                                viewModel.markReminderSent(member, stageKey)
                                             }
                                         )
                                     }
@@ -714,11 +771,16 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                                             onToggleTrainerFloor = viewModel::toggleTrainerFloor,
                                             onLogTrainerSession = viewModel::logTrainerSession,
                                             onAddTrainer = { showAddTrainerDialog = true },
+                                            onDeleteTrainer = viewModel::deleteTrainer,
+                                            onResetGymData = { viewModel.resetGymBusinessData { } },
                                             onOpenKeypad = { showKeypadDialog = true },
                                             onSyncRevenueSnapshot = {
                                                 viewModel.syncCurrentMonthRevenue(members, billingMetrics)
                                             },
-                                            onSignOut = { signOutUser(credentialManager, scope) }
+                                            staffAccounts = staffAccounts,
+                                            onPreAuthorizeStaff = viewModel::preAuthorizeStaff,
+                                            onUpdateStaffStatus = viewModel::updateStaffStatus,
+                                            onSignOut = { Firebase.auth.signOut() }
                                         )
                                     }
                                     composable(
@@ -781,8 +843,6 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                                     }
                                 }
                             }
-                        }
-                    }
 
                     // Tablet / Foldable Supporting Detail Tray
                     if (isWideScreen && !isDetailRoute) {
@@ -859,16 +919,27 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
         )
     }
 
-    if (showAddMemberDialog) {
-        AddMemberDialog(
+    if (showRegistrationChooserDialog) {
+        MemberRegistrationTypeDialog(
+            onDismiss = { showRegistrationChooserDialog = false },
+            onSelectAddNew = { showAddNewMemberDialog = true },
+            onSelectAddExisting = { showAddExistingMemberDialog = true }
+        )
+    }
+
+    if (showAddNewMemberDialog || showAddMemberDialog) {
+        AddNewMemberDialog(
             existingMembers = members,
             plans = membershipPlans,
             gymSettings = gymSettings,
             paymentSettings = paymentSettings,
             isAdmin = isAdmin,
             trainerNames = trainers.map { it.fullName },
-            onDismiss = { showAddMemberDialog = false },
-            onConfirm = { memberCode, fullName, phone, email, selectedPlan, fallbackTier, daysRemaining, chargedAmountCents, discountCents, paymentMethod, transactionRef, notes, lockerNumber, trainerName, autoRenew, photoBytes ->
+            onDismiss = {
+                showAddNewMemberDialog = false
+                showAddMemberDialog = false
+            },
+            onConfirm = { memberCode, fullName, phone, email, selectedPlan, fallbackTier, daysRemaining, chargedAmountCents, discountCents, paymentMethod, transactionRef, notes, lockerNumber, trainerName, autoRenew, photoBytes, address, gender, startDateFormatted, expiryDateFormatted, amountPaidCents, pendingDueCents, paymentDateFormatted, registrationFeeCents ->
                 viewModel.addMember(
                     memberCode = memberCode,
                     fullName = fullName,
@@ -885,6 +956,49 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
                     lockerNumber = lockerNumber,
                     trainerName = trainerName,
                     autoRenew = autoRenew,
+                    photoBytes = photoBytes,
+                    address = address,
+                    gender = gender,
+                    startDateFormatted = startDateFormatted,
+                    expiryDateFormatted = expiryDateFormatted,
+                    amountPaidCents = amountPaidCents,
+                    pendingDueCents = pendingDueCents,
+                    paymentDateFormatted = paymentDateFormatted,
+                    registrationFeeCents = registrationFeeCents
+                )
+            }
+        )
+    }
+
+    if (showAddExistingMemberDialog) {
+        AddExistingMemberDialog(
+            existingMembers = members,
+            plans = membershipPlans,
+            gymSettings = gymSettings,
+            isAdmin = isAdmin,
+            trainerNames = trainers.map { it.fullName },
+            onDismiss = { showAddExistingMemberDialog = false },
+            onConfirm = { memberCode, fullName, phone, email, address, gender, originalJoiningDateStr, selectedPlan, fallbackTier, previousStartDateStr, customExpiryDateStr, membershipStatus, membershipFeeCents, totalPaidCents, pendingDueCents, lastPaymentDateStr, paymentHistoryNotes, lockerNumber, trainerName, photoBytes ->
+                viewModel.addExistingMember(
+                    memberCode = memberCode,
+                    fullName = fullName,
+                    phone = phone,
+                    email = email,
+                    address = address,
+                    gender = gender,
+                    originalJoiningDateStr = originalJoiningDateStr,
+                    selectedPlan = selectedPlan,
+                    fallbackTier = fallbackTier,
+                    previousStartDateStr = previousStartDateStr,
+                    customExpiryDateStr = customExpiryDateStr,
+                    membershipStatus = membershipStatus,
+                    membershipFeeCents = membershipFeeCents,
+                    totalPaidCents = totalPaidCents,
+                    pendingDueCents = pendingDueCents,
+                    lastPaymentDateStr = lastPaymentDateStr,
+                    paymentHistoryNotes = paymentHistoryNotes,
+                    lockerNumber = lockerNumber,
+                    trainerName = trainerName,
                     photoBytes = photoBytes
                 )
             }
@@ -927,3 +1041,197 @@ private fun ApexAuthenticatedShell(user: FirebaseUser) {
         )
     }
 }
+
+@Composable
+private fun EmailVerificationRequiredScreen(
+    user: FirebaseUser,
+    onSignOut: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isSending by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SurfaceCanvas)
+            .statusBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = SurfaceCard,
+            border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+            modifier = Modifier.fillMaxWidth().testTag("email_verification_required_screen")
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                EktaBrandMark(size = 64.dp, useWhiteSurface = true)
+
+                Text(
+                    text = "Email Verification Required",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+
+                Text(
+                    text = "A verification email has been sent to:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                Text(
+                    text = user.email.orEmpty(),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = RoyalBlueAccent
+                )
+
+                Text(
+                    text = "Please open your email and tap the confirmation link to activate your EKTA 47 GYM staff account. Once verified, restart the app or sign in again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+
+                HorizontalDivider(color = BorderSubtle)
+
+                Button(
+                    onClick = {
+                        isSending = true
+                        scope.launch {
+                            try {
+                                user.sendEmailVerification().await()
+                                isSending = false
+                                Toast.makeText(context, "Verification email resent to ${user.email}", Toast.LENGTH_SHORT).show()
+                            } catch (e: Exception) {
+                                isSending = false
+                                Toast.makeText(context, e.localizedMessage ?: "Failed to resend", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    enabled = !isSending,
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalBlueAccent),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                ) {
+                    if (isSending) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text("Resend Verification Email")
+                }
+
+                OutlinedButton(
+                    onClick = onSignOut,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("verification_sign_out_button")
+                ) {
+                    Text("Sign Out", color = StatusExpiredText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StaffPendingReviewScreen(
+    facilityProfile: com.example.model.FacilityProfile,
+    user: FirebaseUser,
+    onSignOut: () -> Unit
+) {
+    val status = facilityProfile.statusEnum
+    val statusTitle = when (status) {
+        StaffAccountStatus.PENDING -> "Staff Access Pending Approval"
+        StaffAccountStatus.SUSPENDED -> "Staff Account Suspended"
+        StaffAccountStatus.REVOKED -> "Staff Access Revoked"
+        else -> "Access Under Review"
+    }
+    val statusDescription = when (status) {
+        StaffAccountStatus.PENDING -> "Your staff registration is pending approval by the gym administrator (bravoankur2005@gmail.com). You will receive full access once approved."
+        StaffAccountStatus.SUSPENDED -> "Your staff access has been temporarily suspended by the gym administrator. Please reach out to reception or management."
+        StaffAccountStatus.REVOKED -> "Your staff access has been revoked. If you believe this is an error, please contact the gym administrator."
+        else -> "Your staff account status is currently being updated. Please contact the administrator."
+    }
+    val statusColor = when (status) {
+        StaffAccountStatus.PENDING -> StatusExpiringText
+        StaffAccountStatus.SUSPENDED -> TextMuted
+        StaffAccountStatus.REVOKED -> StatusExpiredAccent
+        else -> TextMuted
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SurfaceCanvas)
+            .statusBarsPadding()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = SurfaceCard,
+            border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle),
+            modifier = Modifier.fillMaxWidth().testTag("staff_pending_review_screen")
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                EktaBrandMark(size = 64.dp, useWhiteSurface = true)
+
+                Text(
+                    text = statusTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = statusColor.copy(alpha = 0.15f)
+                ) {
+                    Text(
+                        text = status.label.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+
+                Text(
+                    text = "${user.displayName.orEmpty().ifBlank { "Staff Member" }} • ${user.email.orEmpty()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+
+                Text(
+                    text = statusDescription,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+
+                HorizontalDivider(color = BorderSubtle)
+
+                OutlinedButton(
+                    onClick = onSignOut,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().height(46.dp).testTag("pending_sign_out_button")
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = StatusExpiredText, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Sign Out", color = StatusExpiredText)
+                }
+            }
+        }
+    }
+}
+
